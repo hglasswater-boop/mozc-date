@@ -1,0 +1,15 @@
+# label	key	value	command
+writing_file	ふぁいるにかく	ファイルに書く	Conversion Expected
+writing_notes	のーとにかく	ノートに書く	Conversion Expected
+drawing_picture	えをかく	絵を描く	Conversion Expected
+scratching_back	せなかをかく	背中をかく	Conversion Expected
+each_file	かくふぁいるをひらく	各ファイルを開く	Conversion Expected
+reply_to_message	めっせーじにへんしんする	メッセージに返信する	Conversion Expected
+transform_shape	ひーろーにへんしんする	ヒーローに変身する	Conversion Expected
+send_material	しりょうをおくる	資料を送る	Conversion Expected
+delay_departure	しゅっぱつをおくらせる	出発を遅らせる	Conversion Expected
+exchange_currency	どるをえんにかえる	ドルを円に換える	Conversion Expected
+return_home	いえにかえる	家に帰る	Conversion Expected
+replace_battery	でんちをかえる	電池を替える	Conversion Expected
+take_photo	しゃしんをとる	写真を撮る	Conversion Expected
+take_break	きゅうけいをとる	休憩を取る	Conversion Expected
