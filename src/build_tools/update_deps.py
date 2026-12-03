@@ -118,10 +118,11 @@ NINJA_WIN_ARM64 = ArchiveInfo(
     sha256='e52f0bdef9dfb1003229dbd6508a508c4073fd017247002adc66e5e806cb0391',
 )
 
+# Visual Studio's Windows runner STL requires Clang 22 or newer.
 LLVM_WIN = ArchiveInfo(
-    url='https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.1/clang+llvm-20.1.1-x86_64-pc-windows-msvc.tar.xz',
-    size=939286624,
-    sha256='f8114cb674317e8a303731b1f9d22bf37b8c571b64f600abe528e92275ed4ace',
+    url='https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/clang+llvm-22.1.8-x86_64-pc-windows-msvc.tar.xz',
+    size=862053924,
+    sha256='d96c2cc1736f4eb7fa43cb9bbdf56d93551a9ae0a9aadb9c99c3c3b2b712a234',
 )
 
 LLVM_WIN_ARM64 = ArchiveInfo(
