@@ -1,7 +1,27 @@
 --- cc/private/toolchain/windows_cc_configure.bzl
 +++ cc/private/toolchain/windows_cc_configure.bzl
-@@ -920,11 +920,13 @@ def configure_windows_toolchain(repository_ctx):
-
+@@ -812,10 +812,15 @@
+     lld_link_path = find_llvm_tool(repository_ctx, llvm_path, "lld-link.exe")
+     llvm_lib_path = find_llvm_tool(repository_ctx, llvm_path, "llvm-lib.exe")
+ 
+-    clang_version = _get_clang_version(repository_ctx, clang_cl_path)
+-    clang_dir = _get_clang_dir(repository_ctx, llvm_path, clang_version)
+-    clang_include_path = (clang_dir + "\\include").replace("\\", "\\\\")
+-    clang_lib_path = (clang_dir + "\\lib\\windows").replace("\\", "\\\\")
++    resource_result = repository_ctx.execute([clang_cl_path, "/clang:-print-resource-dir"])
++    # Do not infer the path from the version banner or its vendor suffix.
++    clang_dir = resource_result.stdout.strip().replace("\\", "/").rstrip("/")
++    if resource_result.return_code != 0 or not clang_dir:
++        auto_configure_fail("Failed to discover clang-cl resource directory: %s" % resource_result.stderr)
++    clang_include_path = clang_dir + "/include"
++    if not repository_ctx.path(clang_include_path).exists:
++        auto_configure_fail("clang-cl resource headers not found under %s" % clang_dir)
++    clang_lib_path = clang_dir + "/lib/windows"
+ 
+     clang_cl_include_directories = msvc_vars["%{msvc_cxx_builtin_include_directories_" + target_arch + "}"] + (",\n        \"%s\"" % clang_include_path)
+     write_builtin_include_directory_paths(repository_ctx, "clang-cl", [clang_cl_include_directories], file_suffix = "_clangcl")
+@@ -920,11 +925,13 @@ def configure_windows_toolchain(repository_ctx):
+ 
      template_vars = dict()
      msvc_vars_x64 = _get_msvc_vars(repository_ctx, paths, "x64")
 +    msvc_vars_x86 = _get_msvc_vars(repository_ctx, paths, "x86", msvc_vars_x64)
