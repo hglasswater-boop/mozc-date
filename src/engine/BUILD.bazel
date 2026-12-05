@@ -242,6 +242,8 @@ mozc_cc_test(
         ":engine",
         ":modules",
         ":supplemental_model_interface",
+        "//base:util",
+        "//converter:attribute",
         "//converter:converter_interface",
         "//converter:segments",
         "//dictionary:dictionary_interface",

@@ -31,8 +31,10 @@
 
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -40,6 +42,8 @@
 
 #include "absl/log/check.h"
 #include "absl/strings/string_view.h"
+#include "base/util.h"
+#include "converter/attribute.h"
 #include "data_manager/data_manager.h"
 #include "data_manager/testing/mock_data_manager.h"
 #include "dictionary/dictionary_interface.h"
@@ -65,6 +69,97 @@ class SupplementalModelForTesting : public engine::SupplementalModelInterface {
 constexpr absl::string_view kMockMagicNumber = "MOCK";
 constexpr absl::string_view kOssMagicNumber = "\xEFMOZC\x0D\x0A";
 constexpr int kMiddlePriority = 50;
+// Read a top conversion path without changing any candidate or segment.
+// A cut is usable only if both reading and value end at the same boundary.
+struct PathPart {
+  std::string key;
+  std::string value;
+};
+
+std::vector<PathPart> TopPath(const converter::Segments& segments,
+                              size_t first_rank = 0) {
+  std::vector<PathPart> path;
+  for (size_t i = 0; i < segments.conversion_segments_size();) {
+    const auto& segment = segments.conversion_segment(i);
+    const size_t rank = i == 0 ? first_rank : 0;
+    if (rank >= segment.candidates_size()) return {};
+    const auto& candidate = segment.candidate(rank);
+    const size_t span = candidate.effective_converted_segment_count();
+    if (span > segments.conversion_segments_size() - i) return {};
+    std::vector<PathPart> inner;
+    std::string key, value;
+    if (!candidate.inner_segment_boundary.empty()) {
+      for (const auto& part : candidate.inner_segments()) {
+        if (part.GetKey().empty() || part.GetValue().empty()) return {};
+        key.append(part.GetKey());
+        value.append(part.GetValue());
+        inner.push_back(
+            {std::string(part.GetKey()), std::string(part.GetValue())});
+      }
+    }
+    if (!inner.empty() && key == candidate.key && value == candidate.value) {
+      path.insert(path.end(), inner.begin(), inner.end());
+    } else {
+      path.push_back({candidate.key, candidate.value});
+    }
+    i += span;
+  }
+  return path;
+}
+
+std::string Surface(const std::vector<PathPart>& path) {
+  std::string value;
+  for (const auto& part : path) value.append(part.value);
+  return value;
+}
+
+std::optional<std::string> IsolateContinuation(
+    const std::vector<PathPart>& path, absl::string_view prefix_key,
+    absl::string_view prefix_surface, absl::string_view suffix_key) {
+  if (prefix_key.empty() || prefix_surface.empty() || suffix_key.empty()) {
+    return std::nullopt;
+  }
+  std::string pkey, pvalue, skey, svalue;
+  bool cut = false;
+  for (const auto& part : path) {
+    if (part.key.empty() || part.value.empty()) return std::nullopt;
+    if (cut) {
+      skey.append(part.key);
+      svalue.append(part.value);
+    } else {
+      pkey.append(part.key);
+      pvalue.append(part.value);
+      if (!prefix_key.starts_with(pkey) || !prefix_surface.starts_with(pvalue)) {
+        return std::nullopt;
+      }
+      cut = prefix_key == pkey && prefix_surface == pvalue;
+    }
+  }
+  if (!cut || skey != suffix_key || svalue.empty()) return std::nullopt;
+  return svalue;
+}
+
+bool ProtectedContinuation(const converter::Segments& segments) {
+  if (segments.conversion_segments_size() == 0) return true;
+  using A = converter::Attribute;
+  constexpr uint32_t kGuard =
+      A::USER_DICTIONARY | A::USER_HISTORY_PREDICTION |
+      A::USER_SEGMENT_HISTORY_REWRITER | A::NO_MODIFICATION |
+      A::COMMAND_CANDIDATE | A::RERANKED;
+  constexpr uint32_t kDateFlags = A::NO_LEARNING | A::NO_VARIANTS_EXPANSION;
+  for (const auto& segment : segments.conversion_segments()) {
+    for (size_t i = 0; i < segment.candidates_size(); ++i) {
+      const auto& candidate = segment.candidate(i);
+      if ((candidate.attributes & kGuard) != 0 ||
+          (candidate.category == converter::Candidate::OTHER &&
+           (candidate.attributes & kDateFlags) == kDateFlags)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Test-only donor pool: exact-reading dictionary tokens, not converted
 // segments. Keep each token intact; never insert it into a live candidate list.
 class ExactContextProbe : public dictionary::DictionaryInterface::Callback {
@@ -378,6 +473,109 @@ TEST_F(EngineTest, JapaneseEditorContextComparison) {
                 << '\t' << prefix_surface << '\t' << suffix << '\t'
                 << (suffix_ok ? first_surface(after_commit) : "") << '\n';
     }
+  }
+}
+
+TEST(FrozenPrefixTest, OnlyUsesTheProvenReadingAndSurfaceBoundary) {
+  const std::vector<PathPart> aligned = {
+      {"ふぁいる", "ファイル"}, {"に", "に"}, {"かく", "書く"}, {"が", "が"}};
+  EXPECT_EQ(IsolateContinuation(aligned, "ふぁいるに", "ファイルに", "かくが"),
+            std::optional<std::string>("書くが"));
+  EXPECT_FALSE(IsolateContinuation(aligned, "ふぁいるに", "ふぁいるに", "かくが"));
+  EXPECT_FALSE(IsolateContinuation(aligned, "ふぁいる", "ファイルに", "かくが"));
+  EXPECT_FALSE(IsolateContinuation(aligned, "ふぁいるに", "ファイルに", "かく"));
+  EXPECT_FALSE(IsolateContinuation({{"ふぁいるにかく", "ファイルに書く"}},
+                                   "ふぁいるに", "ファイルに", "かく"));
+}
+
+// Evaluate a continuation hypothesis without editing a real candidate list.
+TEST_F(EngineTest, CommittedPrefixContinuationComparison) {
+  EngineReloadResponse response;
+  ASSERT_TRUE(engine_->SendEngineReloadRequest(oss_request_));
+  ASSERT_TRUE(engine_->MaybeReloadEngine(&response));
+  const auto converter = engine_->GetConverter();
+  struct Example {
+    absl::string_view left_reading, left, suffix, expected;
+  };
+  constexpr std::array<Example, 17> examples = {{
+      {"ふぁいるに", "ファイルに", "かくが", "書くが"},
+      {"ふぁいるに", "ファイルに", "かく", "書く"},
+      {"えを", "絵を", "かく", "描く"},
+      {"せなかを", "背中を", "かく", "掻く"},
+      {"こーとを", "コートを", "きる", "着る"},
+      {"かみをはさみで", "紙をはさみで", "きる", "切る"},
+      {"しゃしんをあるばむに", "写真をアルバムに", "はる", "貼る"},
+      {"あたらしいてんとを", "新しいテントを", "はる", "張る"},
+      {"ねこを", "猫を", "かいたい", "飼いたい"},
+      {"まぐろを", "マグロを", "かいたい", "解体"},
+      {"いえに", "家に", "かえる", "帰る"},
+      {"でんちを", "電池を", "かえる", "替える"},
+      {"どるをえんに", "ドルを円に", "かえる", "換える"},
+      {"ほこりを", "ほこりを", "はらう", "払う"},
+      {"りょうきんを", "料金を", "はらう", "払う"},
+      {"よていは", "予定は", "きょう", ""},
+      {"よていは", "予定は", "あした", ""},
+  }};
+  const auto request = [](absl::string_view reading) {
+    config::Config cfg;
+    cfg.set_history_learning_level(config::Config::NO_HISTORY);
+    return ConversionRequestBuilder()
+        .SetConfig(cfg)
+        .SetKey(reading)
+        .SetRequestType(ConversionRequest::CONVERSION)
+        .Build();
+  };
+  for (const auto& ex : examples) {
+    converter::Segments committed;
+    const auto before = request(ex.left_reading);
+    const bool before_ok = converter->StartConversion(before, &committed);
+    const std::string prefix = Surface(TopPath(committed));
+    if (!before_ok || prefix != ex.left) {
+      std::cout << "frozen_prefix_skip\t" << ex.left << '\t' << ex.suffix
+                << '\t' << prefix << '\n';
+      continue;
+    }
+    converter->FinishConversion(before, &committed);
+    const auto after = request(ex.suffix);
+    ASSERT_TRUE(converter->StartConversion(after, &committed));
+    const std::string original = Surface(TopPath(committed));
+    const bool protected_list = ProtectedContinuation(committed);
+    std::optional<std::string> donor;
+    size_t matched_rank = 0;
+    std::chrono::microseconds elapsed{};
+    if (!protected_list && Util::IsScriptType(ex.left_reading, Util::HIRAGANA) &&
+        Util::IsScriptType(ex.suffix, Util::HIRAGANA)) {
+      std::string combined(ex.left_reading);
+      combined.append(ex.suffix);
+      converter::Segments whole;
+      const auto start = std::chrono::steady_clock::now();
+      if (converter->StartConversion(request(combined), &whole)) {
+        donor = IsolateContinuation(TopPath(whole), ex.left_reading, ex.left,
+                                    ex.suffix);
+      }
+      elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now() - start);
+      if (donor && *donor != original &&
+          committed.conversion_segments_size() != 0) {
+        const size_t count = committed.conversion_segment(0).candidates_size();
+        for (size_t rank = 1; rank < count && rank < 12; ++rank) {
+          const auto path = TopPath(committed, rank);
+          std::string key;
+          for (const auto& part : path) key.append(part.key);
+          if (key == ex.suffix && Surface(path) == *donor) {
+            matched_rank = rank + 1;
+            break;
+          }
+        }
+      }
+    }
+    if (ex.expected.empty()) {
+      EXPECT_TRUE(protected_list) << ex.suffix;
+    }
+    std::cout << "frozen_prefix\t" << ex.left << '\t' << ex.suffix << '\t'
+              << ex.expected << '\t' << original << '\t'
+              << (donor ? *donor : "") << '\t' << matched_rank << '\t'
+              << protected_list << '\t' << elapsed.count() << '\n';
   }
 }
 

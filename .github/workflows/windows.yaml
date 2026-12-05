@@ -116,7 +116,7 @@ jobs:
         env:
           ANDROID_NDK_HOME: ""
         run: |
-          bazelisk test //engine:engine_test '--test_filter=EngineTest.JapaneseEditorContextComparison:ExactContextProbeTest.*' --test_output=all --action_env=MOZC_DATE_PRODUCT_VERSION --config release_build --platforms=//:windows-x86_64
+          bazelisk test //engine:engine_test '--test_filter=EngineTest.JapaneseEditorContextComparison:ExactContextProbeTest.*:EngineTest.CommittedPrefixContinuationComparison:FrozenPrefixTest.*' --test_output=all --action_env=MOZC_DATE_PRODUCT_VERSION --config release_build --platforms=//:windows-x86_64
           if ($LASTEXITCODE -ne 0) { throw 'Japanese context comparison failed.' }
 
       - name: Build x64 MSI
