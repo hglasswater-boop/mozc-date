@@ -63,13 +63,15 @@ Segment::Segment(const Segment& x)
       key_(x.key_),
       meta_candidates_(x.meta_candidates_),
       key_len_(x.key_len_),
-      segment_type_(x.segment_type_) {
+      segment_type_(x.segment_type_),
+      is_surrounding_history_(x.is_surrounding_history_) {
   DeepCopyCandidates(x.candidates_);
 }
 
 Segment& Segment::operator=(const Segment& x) {
   removed_candidates_for_debug_ = x.removed_candidates_for_debug_;
   segment_type_ = x.segment_type_;
+  is_surrounding_history_ = x.is_surrounding_history_;
   key_ = x.key_;
   key_len_ = x.key_len_;
   meta_candidates_ = x.meta_candidates_;
@@ -238,6 +240,7 @@ void Segment::Clear() {
   key_len_ = 0;
   meta_candidates_.clear();
   segment_type_ = FREE;
+  is_surrounding_history_ = false;
 }
 
 void Segment::DeepCopyCandidates(const std::deque<Candidate*>& candidates) {

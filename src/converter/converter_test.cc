@@ -1477,6 +1477,56 @@ TEST_F(ConverterTest, ReconstructHistory) {
   EXPECT_NE(candidate.rid, 0);
 }
 
+TEST_F(ConverterTest, ReconstructsJapaneseEditorContext) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<Engine> engine,
+                       MockDataEngineFactory::Create());
+  const auto converter = engine->GetConverter();
+  for (const auto& [surface, reading] :
+       std::array<std::pair<absl::string_view, absl::string_view>, 2>{
+           {{"本", "ほん"}, {"無料", "むりょう"}}}) {
+    SCOPED_TRACE(surface);
+    Segments segments;
+    ASSERT_TRUE(converter->ReconstructHistory(
+        &segments, absl::StrCat("別の文。", surface)));
+    ASSERT_EQ(segments.history_segments_size(), 1);
+    const Segment& restored = segments.history_segment(0);
+    EXPECT_TRUE(restored.is_surrounding_history());
+    EXPECT_EQ(restored.key(), reading);
+    EXPECT_EQ(restored.candidate(0).key, reading);
+    EXPECT_EQ(restored.candidate(0).value, surface);
+    EXPECT_TRUE(restored.candidate(0).attributes & Attribute::NO_LEARNING);
+    EXPECT_NE(restored.candidate(0).rid, 0);
+  }
+}
+
+TEST_F(ConverterTest, DoesNotReconstructAcrossJapanesePunctuation) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<Engine> engine,
+                       MockDataEngineFactory::Create());
+  const auto converter = engine->GetConverter();
+  Segments segments;
+  ASSERT_TRUE(converter->ReconstructHistory(&segments, "無料"));
+  for (const absl::string_view text : {"無料。", "無料、", "無料・", "無料\n"}) {
+    EXPECT_FALSE(converter->ReconstructHistory(&segments, text)) << text;
+    EXPECT_EQ(segments.history_segments_size(), 0);
+  }
+}
+
+TEST_F(ConverterTest, DoesNotKeepEditorContextAsCommittedHistory) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<Engine> engine,
+                       MockDataEngineFactory::Create());
+  const auto converter = engine->GetConverter();
+  Segments segments;
+  ASSERT_TRUE(converter->ReconstructHistory(&segments, "無料"));
+  const auto request = ConvReq("ほん", ConversionRequest::CONVERSION);
+  ASSERT_TRUE(converter->StartConversion(request, &segments));
+  converter->FinishConversion(request, &segments);
+  ASSERT_GT(segments.history_segments_size(), 0);
+  for (const Segment& segment : segments.history_segments()) {
+    EXPECT_FALSE(segment.is_surrounding_history());
+    EXPECT_NE(segment.candidate(0).value, "無料");
+  }
+}
+
 TEST_F(ConverterTest, LimitCandidatesSize) {
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<Engine> engine,
                        MockDataEngineFactory::Create());
