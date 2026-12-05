@@ -110,6 +110,15 @@ jobs:
           bazelisk test @targets --test_output=errors --action_env=MOZC_DATE_PRODUCT_VERSION --config release_build --platforms=//:windows-x86_64
           if ($LASTEXITCODE -ne 0) { throw 'Required Windows tests failed.' }
 
+      - name: Compare Japanese candidate ranking with editor context
+        shell: pwsh
+        working-directory: .\src
+        env:
+          ANDROID_NDK_HOME: ""
+        run: |
+          bazelisk test //engine:engine_test --test_filter=EngineTest.JapaneseEditorContextComparison --test_output=all --action_env=MOZC_DATE_PRODUCT_VERSION --config release_build --platforms=//:windows-x86_64
+          if ($LASTEXITCODE -ne 0) { throw 'Japanese context comparison failed.' }
+
       - name: Build x64 MSI
         shell: pwsh
         working-directory: .\src

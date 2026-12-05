@@ -76,6 +76,32 @@ namespace {
 
 constexpr size_t kErrorIndex = static_cast<size_t>(-1);
 
+// Reverse lookup is synchronous at composition start. Inspect only the
+// contiguous Japanese suffix, never text across whitespace or punctuation.
+absl::string_view JapaneseContextSuffix(absl::string_view text) {
+  constexpr size_t kMaxContextChars = 24;
+  size_t chars = 0;
+  size_t bytes = 0;
+  for (ConstChar32ReverseIterator it(text);
+       !it.Done() && chars < kMaxContextChars; it.Next(), ++chars) {
+    if (it.Get() == U'・' || it.Get() == U'･') {
+      break;
+    }
+    switch (Util::GetScriptType(it.Get())) {
+      case Util::KANJI:
+      case Util::HIRAGANA:
+      case Util::KATAKANA: {
+        char utf8[7];
+        bytes += Util::CodepointToUtf8(it.Get(), utf8);
+        break;
+      }
+      default:
+        return text.substr(text.size() - bytes);
+    }
+  }
+  return text.substr(text.size() - bytes);
+}
+
 size_t GetSegmentIndex(const Segments* segments, size_t segment_index) {
   const size_t history_segments_size = segments->history_segments_size();
   const size_t result = history_segments_size + segment_index;
@@ -340,6 +366,12 @@ void Converter::FinishConversion(const ConversionRequest& request,
       absl::IntervalClosed, bitgen, 1, std::numeric_limits<uint64_t>::max());
   segments->set_revert_id(revert_id);
 
+  // Reconstruction can use pasted text. Do not pass that text to either
+  // learner, even as a left-context key for a genuinely committed candidate.
+  while (segments->history_segments_size() > 0 &&
+         segments->segment(0).is_surrounding_history()) {
+    segments->pop_front_segment();
+  }
   const prediction::Result history_result = HistorySegmentsToResult(*segments);
   const std::vector<prediction::Result> committed_results =
       ConversionSegmentsToResults(*segments);
@@ -397,7 +429,52 @@ bool Converter::DeleteCandidateFromHistory(const Segments& segments,
 bool Converter::ReconstructHistory(
     Segments* segments, const absl::string_view preceding_text) const {
   segments->Clear();
-  return history_reconstructor_.ReconstructHistory(preceding_text, segments);
+  if (history_reconstructor_.ReconstructHistory(preceding_text, segments)) {
+    return true;  // Preserve the existing number and alphabet behavior.
+  }
+
+  const absl::string_view suffix = JapaneseContextSuffix(preceding_text);
+  Segments reversed;
+  if (!StartReverseConversion(&reversed, suffix)) {
+    return false;
+  }
+
+  // Use the final contiguous run with reliable readings and POS information.
+  // Reverse conversion produces surface text as the key and reading as value.
+  // Restore the fields to their forward-conversion orientation for ranking.
+  const size_t size = reversed.conversion_segments_size();
+  constexpr size_t kMaxContextSegments = 4;
+  size_t first = size;
+  while (first > 0 && size - first < kMaxContextSegments) {
+    const Segment& segment = reversed.conversion_segment(first - 1);
+    const Candidate& candidate = segment.candidate(0);
+    if (candidate.key != segment.key() || candidate.key.empty() ||
+        !Util::IsScriptType(candidate.value, Util::HIRAGANA) ||
+        candidate.lid == 0 || candidate.rid == 0 ||
+        pos_matcher_.IsUnknown(candidate.lid) ||
+        pos_matcher_.IsUnknown(candidate.rid)) {
+      break;
+    }
+    --first;
+  }
+  for (; first < size; ++first) {
+    const Candidate& source = reversed.conversion_segment(first).candidate(0);
+    Segment* segment = segments->add_segment();
+    segment->set_key(source.value);
+    segment->set_segment_type(Segment::HISTORY);
+    segment->set_is_surrounding_history(true);
+    Candidate* candidate = segment->add_candidate();
+    candidate->key = source.value;
+    candidate->value = source.key;
+    candidate->content_key =
+        source.content_value.empty() ? source.value : source.content_value;
+    candidate->content_value =
+        source.content_key.empty() ? source.key : source.content_key;
+    candidate->lid = source.lid;
+    candidate->rid = source.rid;
+    candidate->attributes = Attribute::NO_LEARNING;
+  }
+  return segments->history_segments_size() > 0;
 }
 
 bool Converter::CommitSegmentValueInternal(

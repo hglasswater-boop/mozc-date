@@ -29,8 +29,10 @@
 
 #include "engine/engine.h"
 
-#include <memory>
 #include <array>
+#include <chrono>
+#include <iostream>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
@@ -121,6 +123,69 @@ TEST_F(EngineTest, ReloadModulesTest) {
           .value();
 
   CHECK_OK(engine_->ReloadModules(std::move(modules)));
+}
+
+// A diagnostic, not an accuracy gate: compare identical requests with and
+// without recovered editor history using the bundled production dictionary.
+TEST_F(EngineTest, JapaneseEditorContextComparison) {
+  EngineReloadResponse response;
+  ASSERT_TRUE(engine_->SendEngineReloadRequest(oss_request_));
+  ASSERT_TRUE(engine_->MaybeReloadEngine(&response));
+  const auto ime_converter = engine_->GetConverter();
+  struct Example {
+    absl::string_view left;
+    absl::string_view key;
+    absl::string_view expected;
+  };
+  constexpr std::array<Example, 10> examples = {{
+      {"ファイルに", "かく", "書く"},
+      {"ファイルに", "かくが", "書くが"},
+      {"ノートに", "かく", "書く"},
+      {"絵を", "かく", "描く"},
+      {"背中を", "かく", "掻く"},
+      {"マグロを", "かいたい", "解体"},
+      {"猫を", "かいたい", "飼いたい"},
+      {"ドルを円に", "かえる", "換える"},
+      {"家に", "かえる", "帰る"},
+      {"電池を", "かえる", "替える"},
+  }};
+  for (const auto& example : examples) {
+    for (const auto type : {ConversionRequest::CONVERSION,
+                            ConversionRequest::SUGGESTION}) {
+      const ConversionRequest request = ConversionRequestBuilder()
+                                            .SetKey(example.key)
+                                            .SetRequestType(type)
+                                            .Build();
+      std::array<std::string, 2> top;
+      bool restored = false;
+      std::chrono::microseconds elapsed{};
+      for (size_t mode = 0; mode < top.size(); ++mode) {
+        converter::Segments segments;
+        if (mode == 1) {
+          const auto start = std::chrono::steady_clock::now();
+          restored = ime_converter->ReconstructHistory(&segments, example.left);
+          elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+              std::chrono::steady_clock::now() - start);
+        }
+        const bool ok = type == ConversionRequest::CONVERSION
+                            ? ime_converter->StartConversion(request, &segments)
+                            : ime_converter->StartPrediction(request, &segments);
+        if (!ok) {
+          continue;
+        }
+        for (const auto& segment : segments.conversion_segments()) {
+          if (segment.candidates_size() > 0) {
+            top[mode].append(segment.candidate(0).value);
+          }
+        }
+      }
+      std::cout << (type == ConversionRequest::CONVERSION ? "conversion"
+                                                           : "suggestion")
+                << '\t' << example.left << '\t' << example.key << '\t'
+                << example.expected << '\t' << top[0] << '\t' << top[1]
+                << '\t' << restored << '\t' << elapsed.count() << '\n';
+    }
+  }
 }
 
 // Use the shipped OSS data and DictionaryImpl, including the standard t13n

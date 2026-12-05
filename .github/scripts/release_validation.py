@@ -23,6 +23,7 @@ TEST_TARGETS = (
     "//config:config_handler_test",
     "//dictionary:gen_katakana_english_dictionary_test",
     "//engine:engine_test",
+    "//converter:converter_test",
     "//rewriter:date_rewriter_test",
     "//rewriter:english_word_dictionary_rewriter_test",
     "//rewriter:rewriter_test",

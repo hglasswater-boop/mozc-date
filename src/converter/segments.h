@@ -77,6 +77,12 @@ class Segment final {
     segment_type_ = segment_type;
   }
 
+  // Unlike committed history, context read from the editor is transient.
+  bool is_surrounding_history() const { return is_surrounding_history_; }
+  void set_is_surrounding_history(bool value) {
+    is_surrounding_history_ = value;
+  }
+
   absl::string_view key() const { return key_; }
 
   // Returns the length of the key in Unicode characters. (e.g. 1 for "あ")
@@ -173,6 +179,7 @@ class Segment final {
   std::vector<std::unique_ptr<Candidate>> pool_;
   uint32_t key_len_ = 0;
   SegmentType segment_type_ = FREE;
+  bool is_surrounding_history_ = false;
   // LINT.ThenChange(//converter/segments_matchers.h)
 };
 
