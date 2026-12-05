@@ -38,3 +38,12 @@ integration. No product behavior changed.
 python -m unittest -q
 python compare_sizes.py SCORER XSMALL_GGUF SMALL_GGUF HOLDOUT24_TRACE FRESH24_TRACE --replay-reported ORIGINAL10_TRACE
 ```
+
+### Prediction reuse sanity check
+
+Across the prior 24 Windows traces, none of the 24 captured ordered
+exact-reading prediction candidate lists matched its conversion list by
+surface, even before checking candidate identifiers. Do not assume the
+ordinary prediction list can warm this whole-list cache. A real trial would
+need idle explicit-candidate precomputation or independently validated
+per-candidate reuse, and must measure hit rates before enabling Small.
