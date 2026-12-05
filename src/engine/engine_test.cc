@@ -36,6 +36,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "absl/log/check.h"
 #include "absl/strings/string_view.h"
@@ -64,6 +65,39 @@ class SupplementalModelForTesting : public engine::SupplementalModelInterface {
 constexpr absl::string_view kMockMagicNumber = "MOCK";
 constexpr absl::string_view kOssMagicNumber = "\xEFMOZC\x0D\x0A";
 constexpr int kMiddlePriority = 50;
+// Test-only donor pool: exact-reading dictionary tokens, not converted
+// segments. Keep each token intact; never insert it into a live candidate list.
+class ExactContextProbe : public dictionary::DictionaryInterface::Callback {
+ public:
+  explicit ExactContextProbe(absl::string_view reading) : reading_(reading) {}
+  ResultType OnKey(absl::string_view key) override {
+    if (AtLimit()) return TRAVERSE_DONE;
+    return key == reading_ ? TRAVERSE_CONTINUE : TRAVERSE_NEXT_KEY;
+  }
+  ResultType OnToken(absl::string_view, absl::string_view actual_key,
+                     dictionary::Token token) override {
+    if (AtLimit()) return TRAVERSE_DONE;
+    ++visited_;
+    constexpr auto kExcluded = dictionary::Token::SPELLING_CORRECTION |
+                               dictionary::Token::USER_DICTIONARY |
+                               dictionary::Token::SUFFIX_DICTIONARY;
+    if (token.key == reading_ && actual_key == reading_ &&
+        !token.value.empty() && (token.attributes & kExcluded) == 0 &&
+        seen_.insert(token.value).second) {
+      tokens.push_back(std::move(token));
+    }
+    return AtLimit() ? TRAVERSE_DONE : TRAVERSE_CONTINUE;
+  }
+
+  std::vector<dictionary::Token> tokens;
+
+ private:
+  bool AtLimit() const { return visited_ >= 48 || tokens.size() >= 12; }
+
+  absl::string_view reading_;
+  size_t visited_ = 0;
+  std::set<std::string> seen_;
+};
 }  // namespace
 
 class EngineTest : public ::testing::Test {
@@ -125,6 +159,39 @@ TEST_F(EngineTest, ReloadModulesTest) {
   CHECK_OK(engine_->ReloadModules(std::move(modules)));
 }
 
+TEST(ExactContextProbeTest, RejectsInvalidOrDuplicateTokensAndKeepsMetadata) {
+  using dictionary::Token;
+  ExactContextProbe probe("かく");
+  probe.OnToken("かく", "かいた", Token("かく", "書く"));
+  probe.OnToken("かく", "かく", Token("かき", "書き"));
+  probe.OnToken("かく", "かく",
+                Token("かく", "各", 12, 3, 4, Token::USER_DICTIONARY));
+  probe.OnToken("かく", "かく",
+                Token("かく", "書く", 15, 4, 7, Token::NONE));
+  probe.OnToken("かく", "かく",
+                Token("かく", "書く", 80, 41, 71, Token::NONE));
+  ASSERT_EQ(probe.tokens.size(), 1);
+  EXPECT_EQ(probe.tokens[0].key, "かく");
+  EXPECT_EQ(probe.tokens[0].value, "書く");
+  EXPECT_EQ(probe.tokens[0].cost, 15);
+  EXPECT_EQ(probe.tokens[0].lid, 4);
+  EXPECT_EQ(probe.tokens[0].rid, 7);
+}
+
+TEST(ExactContextProbeTest, CapsVisitsEvenWhenNothingIsAdded) {
+  using Callback = dictionary::DictionaryInterface::Callback;
+  ExactContextProbe probe("かく");
+  for (int i = 0; i < 47; ++i) {
+    EXPECT_EQ(probe.OnToken("かく", "かき", dictionary::Token("かき", "書き")),
+              Callback::TRAVERSE_CONTINUE);
+  }
+  EXPECT_EQ(probe.OnToken("かく", "かき", dictionary::Token("かき", "書き")),
+            Callback::TRAVERSE_DONE);
+  EXPECT_EQ(probe.OnToken("かく", "かく", dictionary::Token("かく", "書く")),
+            Callback::TRAVERSE_DONE);
+  EXPECT_TRUE(probe.tokens.empty());
+}
+
 // A diagnostic, not an accuracy gate: compare identical requests with and
 // without recovered editor history using the bundled production dictionary.
 TEST_F(EngineTest, JapaneseEditorContextComparison) {
@@ -174,7 +241,26 @@ TEST_F(EngineTest, JapaneseEditorContextComparison) {
       {"担当者: ", "やまだ", "山田"},
       {"2026/12/05 ", "どようび", "土曜日"},
   }};
+  const auto& lexicon = engine_->GetModulesForTesting().GetDictionary();
   for (const auto& example : examples) {
+    const auto lookup = ConversionRequestBuilder()
+                            .SetKey(example.key)
+                            .SetRequestType(ConversionRequest::SUGGESTION)
+                            .Build();
+    ExactContextProbe exact(example.key);
+    const auto lookup_start = std::chrono::steady_clock::now();
+    lexicon.LookupExact(example.key, lookup.options(), &exact);
+    const auto lookup_us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - lookup_start);
+    for (size_t rank = 0; rank < exact.tokens.size(); ++rank) {
+      const auto& token = exact.tokens[rank];
+      std::cout << "context_exact\t" << example.left << '\t' << example.key
+                << '\t' << rank + 1 << '\t' << token.cost << '\t'
+                << token.lid << '\t' << token.rid << '\t' << token.value
+                << '\n';
+    }
+    std::cout << "context_exact_time\t" << example.left << '\t'
+              << example.key << '\t' << lookup_us.count() << '\n';
     for (const auto type : {ConversionRequest::CONVERSION,
                             ConversionRequest::SUGGESTION}) {
       const ConversionRequest request = ConversionRequestBuilder()
