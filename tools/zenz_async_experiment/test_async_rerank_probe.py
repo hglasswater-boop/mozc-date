@@ -42,6 +42,54 @@ class Tests(unittest.TestCase):
         self.assertIsNone(p.result(old))
         self.assertEqual(p.result(new), ())
 
+    def test_explicit_conversion_waits_by_default(self):
+        def score(*_):
+            time.sleep(.02)
+            return GOOD
+        p = self.trial(score, enabled=True)
+        _, first = p.convert("コートを", "きる", BASE)
+        self.assertEqual(first, tuple(reversed(BASE)))
+        _, first = p.update("コートを", "きる", BASE)
+        self.assertEqual(first, BASE)
+
+    def test_conversion_no_wait_starts_with_original(self):
+        release = threading.Event()
+        def score(*_):
+            release.wait(timeout=.5)
+            return GOOD
+        p = self.trial(score, enabled=True, wait_for_conversion=False)
+        _, first = p.convert("コートを", "きる", BASE)
+        release.set()
+        self.assertEqual(first, BASE)
+
+    def test_conversion_wait_deadline_falls_back(self):
+        release = threading.Event()
+        def score(*_):
+            release.wait(timeout=.5)
+            return GOOD
+        p = self.trial(score, enabled=True, ttl=.025)
+        serial, first = p.convert("コートを", "きる", BASE)
+        release.set()
+        self.assertEqual(first, BASE)
+        self.assertEqual(p.result(serial), BASE)
+
+    def test_new_input_cancels_old_wait(self):
+        entered, release = threading.Event(), threading.Event()
+        returned = []
+        def score(*_):
+            entered.set()
+            release.wait(timeout=.8)
+            return GOOD
+        p = self.trial(score, enabled=True, ttl=.6)
+        caller = threading.Thread(target=lambda: returned.append(
+            p.convert("コートを", "きる", BASE)[1]))
+        caller.start()
+        self.assertTrue(entered.wait(.4))
+        p.update()
+        caller.join(.25)
+        release.set()
+        self.assertEqual(returned, [BASE])
+
     def test_timeout_and_fail_open(self):
         calls = []
         def score(*_):

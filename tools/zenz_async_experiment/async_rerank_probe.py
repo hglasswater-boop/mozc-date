@@ -34,14 +34,16 @@ def pick(with_left, without_left):
 
 class Probe:
     """One worker and at most one pending snapshot; fall back immediately."""
-    def __init__(self, score, *, enabled=False, ttl=0.150):
+    def __init__(self, score, *, enabled=False, wait_for_conversion=True, ttl=0.150):
         self._score = score
         self._enabled = enabled
         self._ttl = ttl
+        self._wait_for_conversion = wait_for_conversion
         self._cv = threading.Condition()
         self._serial = 0
         self._pending = self._ready = None
         self._seen = ()
+        self._deadline = None
         self._closed = False
         self._worker = threading.Thread(target=self._run, daemon=True)
         self._worker.start()
@@ -63,28 +65,43 @@ class Probe:
             self._serial += 1
             self._seen = candidates
             self._ready = None
-            self._pending = ((self._serial, time.monotonic() + self._ttl, left,
-                              reading, candidates) if eligible else None)
-            self._cv.notify()
+            self._deadline = time.monotonic() + self._ttl if eligible else None
+            self._pending = ((self._serial, self._deadline, left, reading, candidates)
+                             if eligible else None)
+            self._cv.notify_all()
             return self._serial, candidates
+
+    def convert(self, left="", reading="", candidates=(), *, private=False, selected=False):
+        """Explicit conversion; typing suggestions use update() and never wait."""
+        serial, original = self.update(left, reading, candidates, private=private,
+                                       selected=selected)
+        if not self._wait_for_conversion:
+            return serial, original
+        with self._cv:
+            while not self._closed and serial == self._serial:
+                if self._ready is not None:
+                    return serial, self._ready
+                if self._deadline is None:
+                    break
+                remaining = self._deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._cv.wait(remaining)
+        return serial, original
 
     def result(self, serial, *, selected=False):
         """Read-only lookup. A selected list is never changed."""
         with self._cv:
             if serial != self._serial:
                 return None
-            if not selected and self._ready is not None:
-                deadline, candidates = self._ready
-                if time.monotonic() < deadline:
-                    return candidates
-            return self._seen
+            return self._ready if not selected and self._ready is not None else self._seen
 
     def close(self):
         with self._cv:
             self._closed = True
             self._pending = self._ready = None
             self._seen = ()
-            self._cv.notify()
+            self._cv.notify_all()
         self._worker.join(timeout=2)
 
     def _run(self):
@@ -100,14 +117,12 @@ class Probe:
             try:
                 values = [c.value for c in candidates]
                 with_left, without_left = self._score(left, reading, values)
-                if len(with_left) != len(candidates) or len(without_left) != len(candidates):
-                    continue
-                index = pick(with_left, without_left)
+                index = (pick(with_left, without_left)
+                         if len(with_left) == len(without_left) == len(candidates) else 0)
             except Exception:
-                continue
-            if index == 0:
-                continue
+                index = 0
             order = candidates[index:index + 1] + candidates[:index] + candidates[index + 1:]
             with self._cv:
                 if not self._closed and serial == self._serial and time.monotonic() < deadline:
-                    self._ready = deadline, order
+                    self._ready = order
+                    self._cv.notify_all()
