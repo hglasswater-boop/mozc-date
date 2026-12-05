@@ -1,0 +1,79 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c4b3e9b..b24008d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -225,7 +225,6 @@ if(ENABLE_ZENZ)
+ 
+   add_library(zenz_support STATIC
+     src/zenz/runner.cpp
+-    src/zenz/reranker.cpp
+   )
+ 
+   target_compile_features(zenz_support PUBLIC cxx_std_20)
+@@ -280,3 +279,6 @@ if(ENABLE_ZENZ)
+     zenz_support
+   )
+ endif()
++
++add_executable(context_replay replay.cpp)
++target_link_libraries(context_replay PRIVATE zenz_support)
+diff --git a/src/zenz/runner.cpp b/src/zenz/runner.cpp
+index e3f8659..9d55838 100644
+--- a/src/zenz/runner.cpp
++++ b/src/zenz/runner.cpp
+@@ -501,12 +501,12 @@ Runner::~Runner()
+ std::vector<ScoreResult> Runner::score_candidates(
+     const std::string &input_hira_utf8,
+     const std::vector<std::string> &candidates_utf8,
+-    ScoreMode score_mode)
++    ScoreMode score_mode, const std::string *left)
+ {
+     std::lock_guard<std::mutex> lock(mu_);
+ 
+     const std::string prompt = build_prompt_v3(
+-        opt_.left,
++        left ? *left : opt_.left,
+         input_hira_utf8,
+         opt_.profile,
+         opt_.topic,
+@@ -538,10 +538,13 @@ std::vector<ScoreResult> Runner::score_candidates(
+ 
+     std::vector<ScoreResult> out;
+     out.reserve(tokenized.size());
+-    for (size_t i = 0; i < tokenized.size(); ++i)
+-    {
++    auto clear = [&] {
+         llama_kv_cache_seq_rm(ctx_, 0, 0, -1);
+         impl_->kv.prev_tokens.clear();
++    };
++    clear();  // Reuse only inside one candidate set, never across requests.
++    for (size_t i = 0; i < tokenized.size(); ++i)
++    {
+         out.push_back(score_candidate_core(
+             ctx_,
+             vocab_,
+@@ -550,8 +553,9 @@ std::vector<ScoreResult> Runner::score_candidates(
+             std::min(skip_prefix_counts[i], static_cast<int>(tokenized[i].size())),
+             impl_->kv,
+             0));
++        if (!out.back().ok) clear();
+     }
+-
++    clear();
+     return out;
+ }
+ 
+diff --git a/src/zenz/runner.hpp b/src/zenz/runner.hpp
+index 26254af..5d2529a 100644
+--- a/src/zenz/runner.hpp
++++ b/src/zenz/runner.hpp
+@@ -58,7 +58,8 @@ public:
+     std::vector<ScoreResult> score_candidates(
+         const std::string &input_hira_utf8,
+         const std::vector<std::string> &candidates_utf8,
+-        ScoreMode score_mode);
++        ScoreMode score_mode,
++        const std::string *left = nullptr);
+ 
+ private:
+     struct Impl;
