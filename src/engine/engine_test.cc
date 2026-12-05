@@ -329,6 +329,56 @@ TEST_F(EngineTest, JapaneseEditorContextComparison) {
                 << '\t' << restored << '\t' << elapsed.count() << '\n';
     }
   }
+  // Separately measure the user's literal, unsegmented reading and the same
+  // reading after committing a real prefix. No expected value is forced.
+  auto first_surface = [](const converter::Segments& segments) {
+    std::string value;
+    for (size_t i = 0; i < segments.conversion_segments_size();) {
+      const auto& segment = segments.conversion_segment(i);
+      if (segment.candidates_size() == 0) break;
+      const auto& candidate = segment.candidate(0);
+      value.append(candidate.value);
+      i += candidate.effective_converted_segment_count();
+    }
+    return value;
+  };
+  for (const auto& [whole, suffix] :
+       std::array<std::pair<absl::string_view, absl::string_view>, 2>{{
+           {"ふぁいるにかく", "かく"}, {"ふぁいるにかくが", "かくが"}}}) {
+    for (const auto type : {ConversionRequest::CONVERSION,
+                            ConversionRequest::SUGGESTION}) {
+      const auto request = [type](absl::string_view key) {
+        return ConversionRequestBuilder().SetKey(key).SetRequestType(type).Build();
+      };
+      const auto run = [&](absl::string_view key, converter::Segments* segments) {
+        const auto input = request(key);
+        return type == ConversionRequest::CONVERSION
+                   ? ime_converter->StartConversion(input, segments)
+                   : ime_converter->StartPrediction(input, segments);
+      };
+      converter::Segments whole_segments;
+      const bool whole_ok = run(whole, &whole_segments);
+      converter::Segments after_commit;
+      const auto prefix = ConversionRequestBuilder()
+                              .SetKey("ふぁいるに")
+                              .SetRequestType(ConversionRequest::CONVERSION)
+                              .Build();
+      const bool prefix_ok = ime_converter->StartConversion(prefix, &after_commit);
+      const std::string prefix_surface = first_surface(after_commit);
+      bool suffix_ok = false;
+      if (prefix_ok && prefix_surface == "ファイルに") {
+        ime_converter->FinishConversion(prefix, &after_commit);
+        suffix_ok = run(suffix, &after_commit);
+      }
+      std::cout << "context_user_phrase\t"
+                << (type == ConversionRequest::CONVERSION ? "conversion"
+                                                          : "suggestion")
+                << '\t' << whole << '\t'
+                << (whole_ok ? first_surface(whole_segments) : "")
+                << '\t' << prefix_surface << '\t' << suffix << '\t'
+                << (suffix_ok ? first_surface(after_commit) : "") << '\n';
+    }
+  }
 }
 
 // Use the shipped OSS data and DictionaryImpl, including the standard t13n
