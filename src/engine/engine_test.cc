@@ -178,6 +178,38 @@ TEST_F(EngineTest, JapaneseEditorContextComparison) {
             top[mode].append(segment.candidate(0).value);
           }
         }
+        // Record exact-reading alternatives before experimenting with scoring.
+        // For a segmented conversion, combine a first-segment candidate (which
+        // may cover several segments) with the unchanged trailing top choices.
+        if (segments.conversion_segments_size() == 0) {
+          continue;
+        }
+        const auto& first = segments.conversion_segment(0);
+        const size_t limit = first.candidates_size() < 12
+                                 ? first.candidates_size()
+                                 : 12;
+        for (size_t rank = 0; rank < limit; ++rank) {
+          const auto& candidate = first.candidate(rank);
+          std::string key = candidate.key;
+          std::string value = candidate.value;
+          for (size_t j = candidate.effective_converted_segment_count();
+               j < segments.conversion_segments_size(); ++j) {
+            const auto& tail = segments.conversion_segment(j);
+            if (tail.candidates_size() == 0) {
+              break;
+            }
+            key.append(tail.candidate(0).key);
+            value.append(tail.candidate(0).value);
+          }
+          if (key == example.key) {
+            std::cout << "context_candidate\t"
+                      << (type == ConversionRequest::CONVERSION ? "conversion"
+                                                               : "suggestion")
+                      << '\t' << example.left << '\t' << example.key << '\t'
+                      << mode << '\t' << rank + 1 << '\t' << candidate.cost
+                      << '\t' << value << '\n';
+          }
+        }
       }
       std::cout << (type == ConversionRequest::CONVERSION ? "conversion"
                                                            : "suggestion")
