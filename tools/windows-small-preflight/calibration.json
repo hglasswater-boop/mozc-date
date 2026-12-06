@@ -1,0 +1,22 @@
+{
+  "kind": "experimental-ranking-head",
+  "features": [
+    "left_raw",
+    "left_avg",
+    "gain_raw",
+    "gain_avg",
+    "original_rank",
+    "surface_length",
+    "same_as_reading"
+  ],
+  "coefficients": [
+    0.7064160578362708,
+    0.4139756075554477,
+    0.779017602540704,
+    0.4475490204295424,
+    -0.05829572315158921,
+    -0.015753953457128714,
+    -0.15588764246732006
+  ],
+  "margin": 0.3
+}

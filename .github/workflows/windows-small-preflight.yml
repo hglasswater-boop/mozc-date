@@ -1,0 +1,63 @@
+name: Windows Small model preflight
+
+on:
+  push:
+    branches: [experiment/windows-small-preview]
+    paths: ['.github/workflows/windows-small-preflight.yml', 'tools/windows-small-preflight/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-small-preflight-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: azooKey/llama.cpp
+          ref: 88b97a47dc7f5892e2d5a6856fbe9cfe237f9e5c
+          path: pinned-llama
+          persist-credentials: false
+      - name: Compile the native scorer, x64 CPU
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -S tools/windows-small-preflight -B preflight-build -G 'Visual Studio 17 2022' -A x64 "-DLLAMA_SOURCE=$PWD/pinned-llama"
+          if ($LASTEXITCODE -ne 0) { throw 'Scorer configure failed' }
+          cmake --build preflight-build --config Release --target context_replay --parallel 3
+          if ($LASTEXITCODE -ne 0) { throw 'Scorer build failed' }
+      - name: Replay frozen Windows candidates with the pinned local model
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $model = Join-Path $env:RUNNER_TEMP 'ggml-model-Q5_K_M.gguf'
+          $url = 'https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf/resolve/ef3e66e3665fe6a19598e6578e9b88a994b647fd/ggml-model-Q5_K_M.gguf'
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 180 --max-filesize 75000000 --output $model $url
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned model download failed' }
+          python -X utf8 tools/windows-small-preflight/preview.py $model --runner preflight-build/Release/context_replay.exe --check
+          if ($LASTEXITCODE -ne 0) { throw 'Offline reranker smoke test failed' }
+      - name: Stage only the diagnostic package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = New-Item -ItemType Directory -Path out-preflight
+          Copy-Item -Destination $dest.FullName -Path preflight-build/Release/context_replay.exe
+          foreach ($f in @('preview.py','ranker.py','calibration.json','examples.tsv','README.ja.md','LICENSE-KazumaProject','LICENSE-llama.cpp')) {
+            Copy-Item -Path "tools/windows-small-preflight/$f" -Destination $dest.FullName
+          }
+          $digest = (Get-FileHash -Algorithm SHA256 out-preflight/context_replay.exe).Hash.ToLowerInvariant()
+          Set-Content -Path out-preflight/SHA256SUMS.txt -Value "$digest  context_replay.exe" -Encoding ascii
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mozc-date-small-windows-diagnostic-only
+          path: out-preflight/
+          retention-days: 7
+          if-no-files-found: error
