@@ -30,7 +30,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cmake -S tools/windows-small-preflight -B preflight-build -G 'Visual Studio 17 2022' -A x64 "-DLLAMA_SOURCE=$PWD/pinned-llama"
+          cmake -S tools/windows-small-preflight -B preflight-build -G 'Visual Studio 18 2026' -A x64 "-DLLAMA_SOURCE=$PWD/pinned-llama"
           if ($LASTEXITCODE -ne 0) { throw 'Scorer configure failed' }
           cmake --build preflight-build --config Release --target context_replay --parallel 3
           if ($LASTEXITCODE -ne 0) { throw 'Scorer build failed' }
