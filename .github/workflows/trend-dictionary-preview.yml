@@ -1,0 +1,58 @@
+name: Trend dictionary preview
+
+on:
+  push:
+    branches: [experiment/trend-dictionary-actions]
+    paths: ['.github/workflows/trend-dictionary-preview.yml', 'tools/trend_dictionary_preview/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trend-dictionary-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test producer and reader offline
+        working-directory: tools/trend_dictionary_preview
+        run: python3 -m unittest -v
+
+  live:
+    needs: offline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build preview from public sources
+        working-directory: tools/trend_dictionary_preview
+        run: |
+          mkdir -p "$RUNNER_TEMP/trend-preview"
+          python3 trend_preview.py --output "$RUNNER_TEMP/trend-preview/trend-preview.json"
+      - name: Verify the generated snapshot independently
+        working-directory: tools/trend_dictionary_preview
+        run: |
+          python3 - "$RUNNER_TEMP/trend-preview/trend-preview.json" <<'PY'
+          import sys
+          from datetime import datetime, timezone
+          from overlay_preview import read_snapshot
+
+          _, entries = read_snapshot(sys.argv[1], datetime.now(timezone.utc).date())
+          print(f"Validated {sum(map(len, entries.values()))} entries")
+          PY
+      - name: Save preview for review only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trend-dictionary-preview
+          path: ${{ runner.temp }}/trend-preview/trend-preview.json
+          if-no-files-found: error
+          retention-days: 7

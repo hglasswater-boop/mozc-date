@@ -13,4 +13,18 @@ python -m unittest -v
 python trend_preview.py --date 2026-12-03 --output trend-preview.json
 ```
 
-Next production phase: a reviewed, signed snapshot feed, an off-by-default background downloader, expiry/rollback and on-device settings, and a separate low-priority dictionary backend. Use a monotonic version and the pinned trust key for runtime downloads; the prototype preview reader does **not** establish publisher trust. Keep the core system/user dictionaries and the date rewriter intact; verify quality, false positives, date-order preservation, and Windows resume/offline behavior before integration. No automatic task or dictionary publication is enabled.
+Next production phase: a reviewed, signed snapshot feed, an off-by-default background downloader, expiry/rollback and on-device settings, and a separate low-priority dictionary backend. Use a monotonic version and the pinned trust key for runtime downloads; the prototype preview reader does **not** establish publisher trust. Keep the core system/user dictionaries and the date rewriter intact; verify quality, false positives, date-order preservation, and Windows resume/offline behavior before integration. No scheduled task, stable feed, or dictionary publication is enabled.
+
+## GitHub Actions pilot
+
+Pushing pilot changes to `experiment/trend-dictionary-actions` runs local-format tests without
+network access, then attempts a single live preview build from public inputs.
+A temporary, unsigned workflow artifact is uploaded only if the existing
+reader also accepts the generated JSON. A failed or empty build uploads nothing,
+does not replace any prior run's artifact, and cannot change Mozc or its dictionary.
+The workflow has no repository write permission and does not make a release.
+
+The workflow also declares manual dispatch, which GitHub only makes available
+once the workflow exists on the default branch. This pilot adds no schedule.
+If the API returns a maxlag/rate limit, inspect the run rather than polling
+the source repeatedly or lowering the API lag protection.

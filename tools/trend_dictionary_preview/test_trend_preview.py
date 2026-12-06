@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from trend_preview import build, entry, reading, write_atomic
+from trend_preview import build, entry, main, reading, write_atomic
 
 def claim(text, **extra):
     return {"rank":"normal", "mainsnak":{"snaktype":"value",
@@ -58,6 +58,21 @@ class TrendTest(unittest.TestCase):
                     write_atomic(out, {"version":2})
             self.assertEqual(json.loads(out.read_text()), {"version":1})
             self.assertEqual(list(Path(root).iterdir()), [out])
+
+    def test_failed_live_cli_never_leaves_an_uploadable_replacement(self):
+        with tempfile.TemporaryDirectory() as root:
+            out = Path(root) / "trend-preview.json"
+            argv = ["trend_preview.py", "--date", "2026-12-03", "--output", str(out)]
+            with patch("sys.argv", argv), patch("trend_preview.build", side_effect=ValueError("maxlag")):
+                with self.assertRaisesRegex(ValueError, "maxlag"):
+                    main()
+                self.assertFalse(out.exists())
+
+                previous = b'{"previous":true}\n'
+                out.write_bytes(previous)
+                with self.assertRaisesRegex(ValueError, "maxlag"):
+                    main()
+                self.assertEqual(out.read_bytes(), previous)
 
 if __name__ == "__main__":
     unittest.main()
