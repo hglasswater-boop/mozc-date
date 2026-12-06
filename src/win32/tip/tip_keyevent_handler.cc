@@ -278,14 +278,18 @@ HRESULT OnTestKey(TipTextService* text_service, ITfContext* context,
 }
 
 void FillMozcContextForOnKey(TipTextService* text_service, ITfContext* context,
-                             Context* mozc_context) {
+                             Context* mozc_context, bool include_context_ai) {
   FillMozcContextCommon(text_service, context, mozc_context);
   TipSurroundingTextInfo info;
-  if (!TipSurroundingText::Get(text_service, context, &info)) {
+  if (!TipSurroundingText::Get(text_service, context, &info, include_context_ai)) {
     return;
   }
   if (info.has_preceding_text) {
     mozc_context->set_preceding_text(WideToUtf8(info.preceding_text));
+  }
+  if (!info.context_ai_preceding_text.empty()) {
+    mozc_context->set_mozc_date_context_ai_text(
+        WideToUtf8(info.context_ai_preceding_text));
   }
   if (info.has_following_text) {
     mozc_context->set_following_text(WideToUtf8(info.following_text));
@@ -425,7 +429,8 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
         Win32KeyboardInterface::CreateDefault());
 
     Context mozc_context;
-    FillMozcContextForOnKey(text_service, context, &mozc_context);
+    FillMozcContextForOnKey(text_service, context, &mozc_context,
+                            open && is_key_down && vk.virtual_key() == VK_SPACE);
 
     InputState next_state;
     const KeyEventHandlerResult result = KeyEventHandler::ImeToAsciiEx(

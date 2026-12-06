@@ -415,8 +415,8 @@ mozc_cc_library(
 
 mozc_cc_library(
     name = "engine_converter",
-    srcs = ["engine_converter.cc"],
-    hdrs = ["engine_converter.h"],
+    srcs = ["context_ai_windows.cc", "engine_converter.cc"],
+    hdrs = ["context_ai_windows.h", "engine_converter.h"],
     visibility = ["//session:__pkg__"],
     deps = [
         ":candidate_list",

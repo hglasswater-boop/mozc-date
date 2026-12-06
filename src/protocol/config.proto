@@ -302,6 +302,10 @@ message Config {
   // Dictionary (80-99)
   //
   optional bool use_date_conversion = 80 [default = true];
+
+  // Local model, experimental until the Windows installer carries its DLL/model.
+  optional bool use_mozc_date_context_model = 410 [default = false];
+  optional bool wait_for_mozc_date_context_model = 411 [default = true];
   // Additional date formats, in candidate order. Supported tokens include
   // {YEAR}, {MONTH}, {DATE}, {HOUR}, and {MINUTE}.
   // Legacy single preferred custom format kept for v0.1 compatibility.

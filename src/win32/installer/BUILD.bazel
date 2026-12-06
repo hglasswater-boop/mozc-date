@@ -98,6 +98,15 @@ selects.config_setting_group(
     ],
 )
 
+config_setting(
+    name = "with_context_ai",
+    define_values = {"mozc_date_context_ai": "1"},
+    visibility = ["//visibility:private"],
+)
+filegroup(name = "context_ai_dll", srcs = glob(["context_ai_payload/mozc_date_context_ai.dll"]))
+filegroup(name = "context_ai_model", srcs = glob(["context_ai_payload/mozc_date_context_small.gguf"]))
+filegroup(name = "context_ai_notices", srcs = glob(["context_ai_payload/mozc_date_context_notices.txt"]))
+
 genrule(
     name = "installer",
     srcs = [
@@ -120,6 +129,9 @@ genrule(
             "//win32/tip:mozc_tip64arm",
             "//win32/tip:mozc_tip64x",
         ],
+        "//conditions:default": [],
+    }) + select({
+        ":with_context_ai": [":context_ai_dll", ":context_ai_model", ":context_ai_notices"],
         "//conditions:default": [],
     }),
     outs = [_MSI_FILE],
@@ -157,6 +169,11 @@ genrule(
         "//conditions:default": "",
     }) + select({
         "//:enable_win_universal_installer": " --enable_win_universal_installer",
+        "//conditions:default": "",
+    }) + select({
+        ":with_context_ai": " --context_ai_dll=$(location :context_ai_dll)" +
+                            " --context_ai_model=$(location :context_ai_model)" +
+                            " --context_ai_notices=$(location :context_ai_notices)",
         "//conditions:default": "",
     }),
     target_compatible_with = _TARGET_COMPATIBLE_WITH,

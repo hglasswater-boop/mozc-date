@@ -1,0 +1,11 @@
+mozc-date optional local Japanese context model
+
+Model: Zenzai v3.2 Small Q5_K_M, distributed unmodified.
+Publisher: Miwa-Keita. Fixed revision:
+https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf/tree/ef3e66e3665fe6a19598e6578e9b88a994b647fd
+CC BY-SA 4.0: https://creativecommons.org/licenses/by-sa/4.0/legalcode
+Model SHA-256: 29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673
+
+Initial C++ scorer: Kazuma Naka, MIT, with changes for per-request context and
+bounded caching. Dependency: azooKey/llama.cpp (ggml authors, MIT).
+The copyright and MIT license notices follow.

@@ -30,11 +30,13 @@
 #include "win32/tip/tip_surrounding_text.h"
 
 #include <msctf.h>
+#include <inputscope.h>
 #include <wil/com.h>
 #include <windows.h>
 
 #include <cstddef>
 #include <memory>
+#include <vector>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -60,8 +62,9 @@ constexpr int kMaxCharacterLength = 1024 * 1024;
 class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
  public:
   SurroudingTextUpdater(wil::com_ptr_nothrow<ITfContext> context,
-                        bool move_anchor)
-      : context_(std::move(context)), move_anchor_(move_anchor) {}
+                        bool move_anchor, bool include_context_ai = false)
+      : context_(std::move(context)), move_anchor_(move_anchor),
+        include_context_ai_(include_context_ai) {}
 
   const TipSurroundingTextInfo& result() const { return result_; }
 
@@ -99,6 +102,29 @@ class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
 
     const TF_HALTCOND halt_cond = {nullptr, TF_ANCHOR_START, TF_HF_OBJECT};
 
+    if (include_context_ai_ && !move_anchor_ && result_.in_composition) {
+      std::vector<InputScope> scopes;
+      bool eligible = SUCCEEDED(TipRangeUtil::GetInputScopes(
+          selected_range.get(), edit_cookie, &scopes));
+      for (const auto scope : scopes) {
+        if (scope != IS_DEFAULT && scope != IS_HIRAGANA) eligible = false;
+      }
+      if (eligible) {
+        auto composition =
+            TipCompositionUtil::GetCompositionView(context_.get(), edit_cookie);
+        wil::com_ptr_nothrow<ITfRange> prefix;
+        LONG shifted = 0;
+        if (composition && SUCCEEDED(composition->GetRange(&prefix)) &&
+            prefix && SUCCEEDED(prefix->Collapse(edit_cookie, TF_ANCHOR_START)) &&
+            SUCCEEDED(prefix->ShiftStart(edit_cookie, -120, &shifted, &halt_cond))) {
+          if (FAILED(TipRangeUtil::GetText(prefix.get(), edit_cookie,
+                      &result_.context_ai_preceding_text))) {
+            result_.context_ai_preceding_text.clear();
+          }
+        }
+      }
+    }
+
     {
       wil::com_ptr_nothrow<ITfRange> preceding_range;
       LONG preceding_range_shifted = 0;
@@ -133,6 +159,7 @@ class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
   wil::com_ptr_nothrow<ITfContext> context_;
   TipSurroundingTextInfo result_;
   bool move_anchor_;
+  bool include_context_ai_;
 };
 
 class PrecedingTextDeleter final : public TipComImplements<ITfEditSession> {
@@ -252,7 +279,7 @@ bool GetSurroundingTextImm32(ITfContext* context,
 }  // namespace
 
 bool TipSurroundingText::Get(TipTextService* text_service, ITfContext* context,
-                             TipSurroundingTextInfo* info) {
+                             TipSurroundingTextInfo* info, bool include_context_ai) {
   if (info == nullptr) {
     return false;
   }
@@ -272,7 +299,7 @@ bool TipSurroundingText::Get(TipTextService* text_service, ITfContext* context,
   // When RequestEditSession fails, it does not maintain the reference count.
   // So we need to ensure that AddRef/Release should be called at least once
   // per object.
-  auto updater = MakeComPtr<SurroudingTextUpdater>(full_context, false);
+  auto updater = MakeComPtr<SurroudingTextUpdater>(full_context, false, include_context_ai);
 
   HRESULT edit_session_result = S_OK;
   const HRESULT hr = full_context->RequestEditSession(

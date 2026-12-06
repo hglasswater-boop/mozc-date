@@ -685,6 +685,20 @@
           <number>18</number>
          </property>
          <item>
+          <widget class="QCheckBox" name="contextModelCheckBox">
+           <property name="text">
+            <string>前の文脈を使うAI変換（試験機能）</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QCheckBox" name="contextModelWaitCheckBox">
+           <property name="text">
+            <string>AI変換を短時間待つ（オフでは通常候補をすぐに表示）</string>
+           </property>
+          </widget>
+         </item>
+         <item>
           <widget class="QCheckBox" name="dateConversionCheckBox">
            <property name="text">
             <string>日付・時刻変換を有効にする</string>

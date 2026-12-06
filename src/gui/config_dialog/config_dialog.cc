@@ -678,6 +678,8 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
   SET_CHECKBOX(symbolConversionCheckBox, use_symbol_conversion);
   SET_CHECKBOX(emoticonConversionCheckBox, use_emoticon_conversion);
   SET_CHECKBOX(dateConversionCheckBox, use_date_conversion);
+  SET_CHECKBOX(contextModelCheckBox, use_mozc_date_context_model);
+  SET_CHECKBOX(contextModelWaitCheckBox, wait_for_mozc_date_context_model);
   {
     const QSignalBlocker blocker(dateConversionFormatListWidget);
     dateConversionFormatListWidget->clear();
@@ -788,6 +790,8 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
   GET_CHECKBOX(symbolConversionCheckBox, use_symbol_conversion);
   GET_CHECKBOX(emoticonConversionCheckBox, use_emoticon_conversion);
   GET_CHECKBOX(dateConversionCheckBox, use_date_conversion);
+  GET_CHECKBOX(contextModelCheckBox, use_mozc_date_context_model);
+  GET_CHECKBOX(contextModelWaitCheckBox, wait_for_mozc_date_context_model);
   config->clear_date_conversion_custom_formats();
   std::string first_date_conversion_format;
   for (int i = 0; i < dateConversionFormatListWidget->count(); ++i) {

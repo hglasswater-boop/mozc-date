@@ -44,6 +44,7 @@ namespace tsf {
 
 struct TipSurroundingTextInfo {
   std::wstring preceding_text;
+  std::wstring context_ai_preceding_text;
   std::wstring selected_text;
   std::wstring following_text;
   bool has_preceding_text = false;
@@ -66,7 +67,8 @@ class TipSurroundingText {
   //     examples. See the following document for details.
   //     http://blogs.msdn.com/b/tsfaware/archive/2007/05/17/rules-of-text-services.aspx
   static bool Get(TipTextService* text_service, ITfContext* context,
-                  TipSurroundingTextInfo* info);
+                  TipSurroundingTextInfo* info,
+                  bool include_context_ai = false);
 
   // A variant of TipSurroundingText::Get. One difference is that this method
   // moves the anchor position of the selection at the end of the range.

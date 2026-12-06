@@ -2371,8 +2371,12 @@ bool Session::Convert(commands::Command* command) {
     }
   }
 
-  if (!context_->mutable_converter()->Convert(context_->composer(),
-                                              context_->client_context())) {
+  ConversionPreferences preferences = context_->converter().conversion_preferences();
+  preferences.request_context_ai =
+      command->input().key().has_special_key() &&
+      command->input().key().special_key() == commands::KeyEvent::SPACE;
+  if (!context_->mutable_converter()->Convert(
+          context_->composer(), context_->client_context(), preferences)) {
     LOG(ERROR) << "Conversion failed for some reasons.";
     OutputComposition(command);
     return true;

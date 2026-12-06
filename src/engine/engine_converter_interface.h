@@ -60,6 +60,9 @@ struct ConversionPreferences {
   // TODO(hidehiko,komatsu): Remove this flag, when the full EngineConverter
   //   refactoring is done and gets safer for future development/extensions.
   bool request_suggestion;
+
+  // Only explicit conversion may wait for local context ranking.
+  bool request_context_ai = false;
 };
 
 // Class handling ConverterInterface with a session state.  This class

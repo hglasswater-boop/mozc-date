@@ -148,6 +148,11 @@
       <?endif?>
       <ComponentRef Id="MozcBroker" />
       <ComponentRef Id="MozcConverter" />
+      <?ifdef ContextAiDllPath ?>
+        <ComponentRef Id="MozcContextAiDll" />
+        <ComponentRef Id="MozcContextAiModel" />
+        <ComponentRef Id="MozcContextAiNotices" />
+      <?endif?>
       <ComponentRef Id="MozcCacheService" />
       <ComponentRef Id="MozcRenderer" />
       <ComponentRef Id="MozcTool" />
@@ -245,6 +250,17 @@
         <Component Id="MozcConverter">
           <File Id="mozc_server.exe" Name="mozc_server.exe" DiskId="1" Checksum="yes" Source="$(var.MozcServer64Path)" Vital="yes" />
         </Component>
+        <?ifdef ContextAiDllPath ?>
+          <Component Id="MozcContextAiDll">
+            <File Name="mozc_date_context_ai.dll" Source="$(var.ContextAiDllPath)" KeyPath="yes" />
+          </Component>
+          <Component Id="MozcContextAiModel">
+            <File Name="mozc_date_context_small.gguf" Source="$(var.ContextAiModelPath)" KeyPath="yes" />
+          </Component>
+          <Component Id="MozcContextAiNotices">
+            <File Name="mozc_date_context_notices.txt" Source="$(var.ContextAiNoticesPath)" KeyPath="yes" />
+          </Component>
+        <?endif?>
         <Component Id="MozcCacheService">
           <File Id="mozc_cache_service.exe" Name="mozc_cache_service.exe" DiskId="1" Checksum="yes" Source="$(var.MozcCacheService64Path)" Vital="yes" KeyPath="yes" />
           <!--

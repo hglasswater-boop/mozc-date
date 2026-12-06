@@ -186,12 +186,27 @@ def run_wix4(args) -> None:
     ]
     if args.enable_win_universal_installer:
       commands += ['-define', 'MozcUniversalInstaller=Yes']
+  ai_payload = (
+      ('ContextAiDllPath', getattr(args, 'context_ai_dll', None)),
+      ('ContextAiModelPath', getattr(args, 'context_ai_model', None)),
+      ('ContextAiNoticesPath', getattr(args, 'context_ai_notices', None)),
+  )
+  if any(value is not None for _, value in ai_payload):
+    if branding != 'Mozc' or arch != 'x64' or not all(
+        value and pathlib.Path(value).is_file() for _, value in ai_payload
+    ):
+      raise ValueError('Context AI packaging requires all three x64 files.')
+    for key, value in ai_payload:
+      commands += ['-define', f'{key}={pathlib.Path(value).resolve()}']
   exec_command(commands, cwd=os.getcwd())
 
 
 def main():
   parser = argparse.ArgumentParser()
   parser.add_argument('--output', type=str)
+  parser.add_argument('--context_ai_dll', type=str)
+  parser.add_argument('--context_ai_model', type=str)
+  parser.add_argument('--context_ai_notices', type=str)
   parser.add_argument('--version_file', type=str)
   parser.add_argument(
       '--product_version_file', type=str,
