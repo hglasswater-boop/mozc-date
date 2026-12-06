@@ -45,6 +45,7 @@ $binaryNames = @{
   'mozc_server_win.exe' = 'mozc_server.exe'
   'mozc_broker_main.exe' = 'mozc_broker.exe'
   'mozc_cache_service.exe' = 'mozc_cache_service.exe'
+  'mozc_date_context_ai.dll' = 'mozc_date_context_ai.dll'
   'mozc_tip32.dll' = 'mozc_tip32.dll'
   'mozc_tip64.dll' = 'mozc_tip64.dll'
   'custom_action.dll' = 'mozc_installer_helper.dll'
@@ -52,8 +53,9 @@ $binaryNames = @{
 $seenBinaryNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 foreach ($relativePath in (Get-Content -LiteralPath $BinaryPathsFile)) {
   # The Windows bazelisk wrapper also prints toolchain environment lines.
-  # Only cquery artifact paths belong to the version evidence.
-  if ($relativePath -notmatch '^bazel-out[/\\].*\.(exe|dll)$') { continue }
+  # Accept cquery outputs and the exact staged source of the optional AI DLL.
+  if ($relativePath -notmatch '^bazel-out[/\\].*\.(exe|dll)$' -and
+      $relativePath -cne 'win32/installer/context_ai_payload/mozc_date_context_ai.dll') { continue }
   # The architecture-transition wrapper uses the Bazel target's name, while
   # the installer uses the executable_name_map name. Keep the wrapper artifact
   # so TIP32 is checked with the architecture selected by the installer.
