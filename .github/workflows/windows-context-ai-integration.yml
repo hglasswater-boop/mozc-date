@@ -150,6 +150,7 @@ jobs:
           $query = 'set(' + ($targets -join ' ') + ')'
           $binaryPaths = @(bazelisk cquery $query --output=files --action_env=MOZC_DATE_PRODUCT_VERSION --config release_build --platforms=//:windows-x86_64)
           if ($LASTEXITCODE -ne 0) { throw 'Could not locate built PE binaries.' }
+          $binaryPaths += 'win32/installer/context_ai_payload/mozc_date_context_ai.dll'
           $binaryPaths | Set-Content -LiteralPath '../built-pe-paths.txt' -Encoding utf8
 
       - name: Prepare release assets
