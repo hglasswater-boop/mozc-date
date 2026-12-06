@@ -1,0 +1,72 @@
+name: Windows AI upgrade smoke
+on:
+  push:
+    branches: [experiment/context-ai-upgrade-smoke]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  upgrade:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Obtain the exact released and candidate MSIs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $null = New-Item -ItemType Directory -Force smoke-logs
+          $null = New-Item -ItemType Directory -Force candidate
+          gh run download 47661708578 --repo hglasswater-boop/mozc-date --name Mozc64_x64-context-ai-INTEGRATION-ONLY --dir candidate
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download verified candidate' }
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 --output old.msi https://github.com/hglasswater-boop/mozc-date/releases/download/v1.0.1.0/Mozc64_x64.msi
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download published old installer' }
+          $oldSha = '117b9b94cb9e3f12852fc64673feca6893d34f4f8677a9ffd257edf5234c640c'
+          if ((Get-FileHash old.msi -Algorithm SHA256).Hash.ToLowerInvariant() -ne $oldSha) { throw 'Old installer hash mismatch' }
+          $record = Get-Content candidate/Mozc64_x64.msi.sha256 -Raw
+          $expected = [regex]::Match($record, '^[0-9a-fA-F]{64}').Value.ToLowerInvariant()
+          if ((Get-FileHash candidate/Mozc64_x64.msi -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Candidate installer hash mismatch' }
+      - name: Install existing release and upgrade with the shipped installer flags
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Install([string] $msi, [string] $label) {
+            $f = (Resolve-Path -LiteralPath $msi).Path
+            $log = Join-Path $PWD ("smoke-logs/" + $label + ".log")
+            $arguments = @('/i', ('"' + $f + '"'), '/qn', '/norestart', '/L*v', ('"' + $log + '"'))
+            $p = Start-Process -FilePath msiexec.exe -ArgumentList $arguments -Wait -PassThru
+            Write-Host "$label MSI exit: $($p.ExitCode)"
+            if ($p.ExitCode -notin @(0, 1641, 3010)) { throw "$label failed: $($p.ExitCode)" }
+          }
+          function InstalledDir {
+            $dirs = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | Select-Object -Unique
+            $found = @($dirs | ForEach-Object { Join-Path $_ 'Mozc' } | Where-Object { Test-Path (Join-Path $_ 'mozc_server.exe') })
+            if ($found.Count -ne 1) { throw 'Expected exactly one installed Mozc server' }
+            return $found[0]
+          }
+          Install old.msi 'old'
+          $before = InstalledDir
+          if (Test-Path (Join-Path $before 'mozc_date_context_small.gguf')) { throw 'Unexpected model present on old release' }
+          $beforeVersion = (Get-Item (Join-Path $before 'mozc_server.exe')).VersionInfo.FileVersion
+          Install candidate/Mozc64_x64.msi 'upgrade'
+          $after = InstalledDir
+          $afterVersion = (Get-Item (Join-Path $after 'mozc_server.exe')).VersionInfo.FileVersion
+          $release = Get-Content candidate/release-version.json -Raw | ConvertFrom-Json
+          $expectedVersion = "$($release.msi_version).0"
+          if ($afterVersion -ne $expectedVersion -or $afterVersion -eq $beforeVersion) {
+            throw "Installed server version did not move from $beforeVersion to $expectedVersion (found $afterVersion); check pending restart"
+          }
+          python -X utf8 tools/context-ai-native/verify_payload.py $after
+          if ($LASTEXITCODE -ne 0) { throw 'Installed AI payload verification failed' }
+          Write-Host "Verified installed old-to-new package upgrade ($beforeVersion to $afterVersion). This does not test real TSF key input."
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: mozc-date-ephemeral-upgrade-logs
+          path: smoke-logs/
+          retention-days: 3
+          if-no-files-found: ignore
