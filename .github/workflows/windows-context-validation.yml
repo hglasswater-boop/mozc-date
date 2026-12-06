@@ -1,12 +1,8 @@
-name: Windows x64
+name: Windows context validation
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
-  pull_request:
-    branches: [main]
-  workflow_dispatch:
+    branches: [experiment/zenz-small-context-validation]
 
 concurrency:
   group: windows-context-validation-${{ github.ref }}
