@@ -32,8 +32,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           cmake -S tools/windows-small-preflight -B preflight-build -G 'Visual Studio 18 2026' -A x64 "-DLLAMA_SOURCE=$PWD/pinned-llama"
           if ($LASTEXITCODE -ne 0) { throw 'Scorer configure failed' }
-          cmake --build preflight-build --config Release --target context_replay --parallel 3
+          cmake --build preflight-build --config Release --target context_replay context_policy_test --parallel 3
           if ($LASTEXITCODE -ne 0) { throw 'Scorer build failed' }
+          ctest --test-dir preflight-build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Native candidate-policy tests failed' }
       - name: Replay frozen Windows candidates with the pinned local model
         shell: pwsh
         run: |

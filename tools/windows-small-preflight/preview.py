@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 from unittest.mock import patch
 
 import ranker
@@ -46,6 +47,23 @@ def main():
         outputs[left, kana] = changed
         print(left, kana, words[0], changed, sep="\t")
     if args.check:
+        inputs = []
+        expected_indices = []
+        for i, (left, kana, gold, words, features) in enumerate(rows):
+            pool = [w for w, _ in features]
+            if pool != list(words):
+                raise RuntimeError("preview fixture is not a contiguous valid pool")
+            inputs.append("\t".join((str(i), left, kana, *pool)))
+            expected_indices.append(pool.index(outputs[left, kana]))
+        native = subprocess.run(
+            [str(args.runner.resolve()), str(args.model.resolve()), "--rank"],
+            input="\n".join(inputs) + "\n", encoding="utf-8",
+            check=True, capture_output=True, timeout=120,
+        )
+        expected_output = [f"{i}\t{idx}" for i, idx in enumerate(expected_indices)]
+        if native.stdout.splitlines() != expected_output:
+            raise RuntimeError("C++ and reference Python rankings differ")
+        print(f"Native C++ ranking matched Python on {len(inputs)} cases")
         expected = {
             ("看板は壁に固定した。反対側にも", "たてる"): "立てる",
             ("庭に新しい物置が要る。反対側にも", "たてる"): "建てる",
