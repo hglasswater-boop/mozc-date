@@ -1,0 +1,90 @@
+name: Publish verified mozc-date v1.0.2.0
+on:
+  push:
+    branches: [release/context-ai-v1.0.2.0]
+    paths: ['.github/workflows/publish-context-ai-v1.0.2.0.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency: publish-mozc-date-v1.0.2.0
+jobs:
+  publish:
+    if: github.repository == 'hglasswater-boop/mozc-date'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET_COMMIT: '27db8fa096b547717dab47fe70f8b691ad177945'
+      TAG: 'v1.0.2.0'
+      CANDIDATE_RUN: '47661708578'
+      UPGRADE_RUN: '47667937780'
+      CANDIDATE_ARTIFACT: '15994541761'
+      ARCHIVE_HASH: '0bb882b36278962fd9003f524ceb17a4a77103c8bb1318f35992ff8612ef880f'
+    steps:
+      - name: Check release baseline and tested sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e '.tag_name == "v1.0.1.0" and (.draft|not) and (.prerelease|not)'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN" |
+            jq -e --arg sha "$TARGET_COMMIT" '.head_sha == $sha and .conclusion == "success" and .path == ".github/workflows/windows-context-ai-integration.yml"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$UPGRADE_RUN" |
+            jq -e '.head_sha == "ef6e11b88ea64f7c19299cb9bfc824771ef31094" and .conclusion == "success" and .path == ".github/workflows/windows-context-ai-upgrade-smoke.yml"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN/artifacts" |
+            jq -e --argjson id "$CANDIDATE_ARTIFACT" --arg digest "sha256:$ARCHIVE_HASH" '.artifacts | any(.id == $id and .name == "Mozc64_x64-context-ai-INTEGRATION-ONLY" and .digest == $digest and (.expired|not))'
+      - name: Verify archived MSI, manifest and updater
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 \
+            --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$CANDIDATE_ARTIFACT/zip" -o candidate.zip
+          printf '%s  candidate.zip\n' "$ARCHIVE_HASH" | sha256sum --check --strict
+          unzip -q candidate.zip Mozc64_x64.msi Mozc64_x64.msi.sha256 release-manifest.json
+          sha256sum --check --strict Mozc64_x64.msi.sha256
+          hash="$(sha256sum Mozc64_x64.msi | cut -d' ' -f1)"
+          jq -e --arg sha "$TARGET_COMMIT" --arg hash "$hash" --arg repo "$GITHUB_REPOSITORY" --arg run "$CANDIDATE_RUN" \
+            '.product_version == "1.0.2.0" and .msi_version == "101.0.2" and .commit == $sha and .repository == $repo and (.ci_run_url | endswith("/" + $run)) and .installer.name == "Mozc64_x64.msi" and .installer.sha256 == $hash' release-manifest.json
+          gh api "repos/$GITHUB_REPOSITORY/contents/src/gui/about_dialog/update-mozc-date.ps1?ref=$TARGET_COMMIT" \
+            --header 'Accept: application/vnd.github.raw+json' > update-mozc-date.ps1
+          test -s update-mozc-date.ps1
+          grep -q 'releases/latest' update-mozc-date.ps1
+      - name: Publish the verified files and check Latest
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GH_REPO="$GITHUB_REPOSITORY"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Release already exists; refusing to replace it" >&2
+            exit 1
+          fi
+          cat > notes.md <<'EOF'
+          ### Windows x64
+          - 試験機能として、直前の文脈を使うローカルAI変換（Zenzai v3.2 Small）を追加。入力内容は外部に送信しません。
+          - 更新後にWindowsを再起動し、Mozcの設定の「変換」タブで「前の文脈を使うAI変換（試験機能）」をオンにしてSpaceで変換します。AIは初期状態でオフです。
+          - 「AI変換を短時間待つ」は初期状態でオン。時間切れや失敗時は通常候補を表示します。日付変換はAIで並べ替えません。
+          - トレンド辞書の自動配信はこの版に含みません。
+
+          [MSI検証](https://github.com/hglasswater-boop/mozc-date/actions/runs/47661708578)と[旧版からの上書き検証](https://github.com/hglasswater-boop/mozc-date/actions/runs/47667937780)は通過しました。再起動後の実入力は未検証です。モデルの帰属・ライセンス表記はインストーラーに同梱しています。
+          EOF
+          gh release create "$TAG" Mozc64_x64.msi Mozc64_x64.msi.sha256 release-manifest.json update-mozc-date.ps1 \
+            --target "$TARGET_COMMIT" --title "mozc-date $TAG" --notes-file notes.md --draft
+          gh release view "$TAG" --json assets,isDraft > draft.json
+          jq -e '.isDraft and (([.assets[].name]|sort) == ["Mozc64_x64.msi","Mozc64_x64.msi.sha256","release-manifest.json","update-mozc-date.ps1"])' draft.json
+          mkdir -p downloaded
+          gh release download "$TAG" --dir downloaded
+          for f in Mozc64_x64.msi Mozc64_x64.msi.sha256 release-manifest.json update-mozc-date.ps1; do
+            cmp "$f" "downloaded/$f"
+          done
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name | grep -Fx 'v1.0.1.0'
+          gh release edit "$TAG" --draft=false --latest
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" | jq -e --arg sha "$TARGET_COMMIT" '.object.type == "commit" and .object.sha == $sha'
+          for attempt in 1 2 3 4 5; do
+            if gh api "repos/$GITHUB_REPOSITORY/releases/latest" |
+              jq -e --arg tag "$TAG" --arg digest "sha256:$(sha256sum Mozc64_x64.msi | cut -d' ' -f1)" \
+                '.tag_name == $tag and (.draft|not) and (.prerelease|not) and (.assets|any(.name == "Mozc64_x64.msi" and .digest == $digest))'; then
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
