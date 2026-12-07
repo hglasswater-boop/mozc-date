@@ -63,3 +63,49 @@ for case in ("house", "flag", "plan", "house_committed"):
     assert after[case] == expected, (case, after[case], expected)
 
 assert not rows["date"][3], "Protected date must not reach the model"
+
+# Keep the conversion policy unchanged; replay each initial candidate prefix
+# using both actual OSS candidate rank and elapsed end-to-end native inference.
+# This is a focused diagnostic set, not an independent quality benchmark.
+from statistics import median
+
+caps = (2, 3, 4, 6, 8, 12)
+for cap in caps:
+    native_hits = model_hits = deadline_hits = 0
+    deadlines = preserved = 0
+    improvements = regressions = 0
+    batch = []
+    for case, (expected, original, _, request) in rows.items():
+        if not request:
+            continue
+        prefix, left, reading, *all_candidates = request
+        pool = all_candidates[:cap]
+        samples = [score(left, reading, pool) for _ in range(3)]
+        winners = {index for index, _ in samples}
+        assert len(winners) == 1, (case, cap, winners)
+        index = winners.pop()
+        assert index < len(pool), (case, cap, index)
+        result = prefix + pool[index]
+        times = [elapsed for _, elapsed in samples]
+        batch.extend(times)
+        under = sum(elapsed <= 150 for elapsed in times)
+        deadline_hits += under * (result == expected)
+        deadline_hits += (len(times) - under) * (original == expected)
+        native_hits += original == expected
+        model_hits += result == expected
+        deadlines += under
+        preserved += result == after[case]
+        improvements += original != expected and result == expected
+        regressions += original == expected and result != expected
+        expected_index = next(
+            (j + 1 for j, word in enumerate(all_candidates)
+             if prefix + word == expected), 0
+        )
+        print(f"CAP_DETAIL cap={cap} {case} size={len(pool)}/{len(all_candidates)} "
+              f"expected_native_rank={expected_index} result={result} "
+              f"warm_ms={','.join(f'{ms:.1f}' for ms in times)} within={under}/3")
+    print(f"CAP_SUMMARY cap={cap} native_hits={native_hits} model_hits={model_hits} "
+          f"deadline_hits={deadline_hits}/{len(batch)} "
+          f"within150ms={deadlines}/{len(batch)} median_ms={median(batch):.1f} "
+          f"preserved_full={preserved} improvements={improvements} "
+          f"regressions={regressions}")
