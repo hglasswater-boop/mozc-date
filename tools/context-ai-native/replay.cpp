@@ -8,12 +8,17 @@
 
 int main(int argc, char** argv) {
   if (argc != 2 && argc != 3) return 2;
-  const bool native_rank = argc == 3 && std::string_view(argv[2]) == "--rank";
+  const std::string_view mode = argc == 3 ? argv[2] : "";
+  const bool benchmark = mode == "--bench" ||
+                         mode == "--bench-reference" || mode == "--bench-batch";
+  const bool native_rank = mode == "--rank" || benchmark;
   if (argc == 3 && !native_rank) return 2;
   try {
     kk::zenz::Runner::Options opt;
     opt.model_path = argv[1];
     opt.threads = 4;
+    opt.shared_prompt = mode != "--bench-reference";
+    opt.batched_tails = mode == "--bench-batch";
     kk::zenz::Runner runner(opt);
     for (std::string line; std::getline(std::cin, line);) {
       std::vector<std::string> cols;
@@ -43,8 +48,22 @@ int main(int argc, char** argv) {
           rows.push_back({candidates[i], i, a.raw_logprob, a.avg_logprob,
                           b.raw_logprob, b.avg_logprob, a.ok && b.ok});
         }
-        std::cout << cols[0] << '\t'
-                  << mozc_date::SelectCandidate(cols[2], rows) << '\n';
+        const auto rank = mozc_date::SelectCandidate(cols[2], rows);
+        if (benchmark) {
+          const double end_to_end_ms = std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - start).count();
+          std::cout << "result" << '\t' << cols[0] << '\t' << rank << '\t'
+                    << end_to_end_ms << '\n';
+          for (const auto &row : rows) {
+            if (!row.valid) return 5;
+            std::cout << "score" << '\t' << cols[0] << '\t'
+                      << row.original_index << '\t' << row.contextual_raw
+                      << '\t' << row.contextual_avg << '\t' << row.baseline_raw
+                      << '\t' << row.baseline_avg << '\n';
+          }
+        } else {
+          std::cout << cols[0] << '\t' << rank << '\n';
+        }
         std::cout.flush();
         continue;
       }

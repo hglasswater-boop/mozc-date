@@ -38,6 +38,8 @@ public:
         int gpu_layers = 0;
         bool use_mmap = true;
         bool offload_kqv = false;
+        bool shared_prompt = true;
+        bool batched_tails = false;
 
         std::string left;
         std::string profile;

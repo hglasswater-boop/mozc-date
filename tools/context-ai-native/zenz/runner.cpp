@@ -342,6 +342,207 @@ static float logsumexp(const float *logits, int n)
     return static_cast<float>(static_cast<double>(m) + std::log(sum));
 }
 
+// All candidates in this call share the prompt's final token distribution.
+// Evaluate that distribution once. A candidate's last input token never
+// contributes to its own score, so do not decode it. Clear the candidate
+// suffix between rows and never carry context across requests.
+static std::vector<ScoreResult> score_whole_with_shared_prompt(
+    llama_context *ctx, const llama_vocab *vocab,
+    const std::vector<llama_token> &prompt,
+    const std::vector<std::vector<llama_token>> &candidates,
+    int n_ctx)
+{
+    if (prompt.empty() || prompt.size() >= static_cast<size_t>(n_ctx))
+        return {};
+    const int n_vocab = llama_vocab_n_tokens(vocab);
+    if (n_vocab <= 0)
+        return {};
+    auto valid_token = [n_vocab](llama_token token) {
+        return token >= 0 && token < n_vocab;
+    };
+    for (const auto &candidate : candidates)
+    {
+        if (candidate.empty() || candidate.size() + prompt.size() >
+                                   static_cast<size_t>(n_ctx) ||
+            !std::all_of(candidate.begin(), candidate.end(), valid_token))
+            return {};
+    }
+
+    // One batch allocation per set, rather than one per candidate.
+    llama_batch batch = llama_batch_init(n_ctx, 0, 1);
+    if (!batch.token)
+    {
+        llama_batch_free(batch);
+        return {};
+    }
+    struct BatchGuard
+    {
+        llama_batch &batch;
+        ~BatchGuard() { llama_batch_free(batch); }
+    } guard{batch};
+
+    for (size_t i = 0; i < prompt.size(); ++i)
+        batch_add(batch, prompt[i], static_cast<llama_pos>(i), 0,
+                  i + 1 == prompt.size());
+    if (llama_decode(ctx, batch) != 0)
+        return {};
+    const float *first_logits = llama_get_logits(ctx);
+    if (!first_logits)
+        return {};
+    const float first_norm = logsumexp(first_logits, n_vocab);
+
+    std::vector<ScoreResult> out(candidates.size());
+    for (size_t i = 0; i < candidates.size(); ++i)
+    {
+        out[i].raw_logprob = first_logits[candidates[i][0]] - first_norm;
+    }
+    for (size_t i = 0; i < candidates.size(); ++i)
+    {
+        const auto &candidate = candidates[i];
+        auto &result = out[i];
+        if (candidate.size() > 1)
+        {
+            llama_kv_cache_seq_rm(ctx, 0,
+                                  static_cast<llama_pos>(prompt.size()), -1);
+            batch.n_tokens = 0;
+            for (size_t j = 0; j + 1 < candidate.size(); ++j)
+            {
+                batch_add(batch, candidate[j],
+                          static_cast<llama_pos>(prompt.size() + j), 0, true);
+            }
+            if (llama_decode(ctx, batch) != 0)
+                return {};
+            const float *tail_logits = llama_get_logits(ctx);
+            if (!tail_logits)
+                return {};
+            for (size_t j = 1; j < candidate.size(); ++j)
+            {
+                const float *dist = tail_logits +
+                    (j - 1) * static_cast<size_t>(n_vocab);
+                result.raw_logprob +=
+                    dist[candidate[j]] - logsumexp(dist, n_vocab);
+            }
+        }
+        result.ok = std::isfinite(result.raw_logprob);
+        if (!result.ok)
+            return {};
+        result.scored_token_count = static_cast<int>(candidate.size());
+        result.avg_logprob =
+            result.raw_logprob / static_cast<float>(result.scored_token_count);
+    }
+    return out;
+}
+
+// All candidates in this call share the prompt's final token distribution.
+// Evaluate that distribution once. A candidate's last input token never
+// contributes to its own score, so do not decode it. Isolate candidate
+// suffixes by sequence, and never carry context across requests.
+static std::vector<ScoreResult> score_whole_with_batched_tails(
+    llama_context *ctx, const llama_vocab *vocab,
+    const std::vector<llama_token> &prompt,
+    const std::vector<std::vector<llama_token>> &candidates,
+    int n_ctx)
+{
+    if (prompt.empty() || prompt.size() >= static_cast<size_t>(n_ctx))
+        return {};
+    const int n_vocab = llama_vocab_n_tokens(vocab);
+    if (n_vocab <= 0)
+        return {};
+    auto valid_token = [n_vocab](llama_token token) {
+        return token >= 0 && token < n_vocab;
+    };
+    size_t total_tokens = prompt.size();
+    if (candidates.size() > llama_n_seq_max(ctx))
+        return {};
+    for (const auto &candidate : candidates)
+    {
+        if (candidate.empty() || candidate.size() > static_cast<size_t>(n_ctx) ||
+            !std::all_of(candidate.begin(), candidate.end(), valid_token))
+            return {};
+        total_tokens += candidate.size() - 1;
+        if (total_tokens > static_cast<size_t>(n_ctx))
+            return {};
+    }
+
+    // One batch allocation per set, rather than one per candidate.
+    llama_batch batch = llama_batch_init(n_ctx, 0, 1);
+    if (!batch.token)
+    {
+        llama_batch_free(batch);
+        return {};
+    }
+    struct BatchGuard
+    {
+        llama_batch &batch;
+        ~BatchGuard() { llama_batch_free(batch); }
+    } guard{batch};
+
+    for (size_t i = 0; i < prompt.size(); ++i)
+        batch_add(batch, prompt[i], static_cast<llama_pos>(i), 0,
+                  i + 1 == prompt.size());
+    if (llama_decode(ctx, batch) != 0)
+        return {};
+    const float *first_logits = llama_get_logits(ctx);
+    if (!first_logits)
+        return {};
+    const float first_norm = logsumexp(first_logits, n_vocab);
+
+    std::vector<ScoreResult> out(candidates.size());
+    for (size_t i = 0; i < candidates.size(); ++i)
+    {
+        out[i].raw_logprob = first_logits[candidates[i][0]] - first_norm;
+    }
+    // Decode the necessary suffix tokens for all candidates together.
+    // Each sequence shares the immutable prompt KV, but candidate suffixes
+    // are isolated from one another. All output rows explicitly request logits.
+    batch.n_tokens = 0;
+    std::vector<size_t> first_tail_row(candidates.size());
+    for (size_t i = 0; i < candidates.size(); ++i)
+    {
+        const auto &candidate = candidates[i];
+        first_tail_row[i] = static_cast<size_t>(batch.n_tokens);
+        if (candidate.size() <= 1)
+            continue;
+        const auto seq = static_cast<llama_seq_id>(i);
+        if (seq != 0)
+            llama_kv_cache_seq_cp(ctx, 0, seq, 0,
+                                  static_cast<llama_pos>(prompt.size()));
+        for (size_t j = 0; j + 1 < candidate.size(); ++j)
+        {
+            batch_add(batch, candidate[j],
+                      static_cast<llama_pos>(prompt.size() + j), seq, true);
+        }
+    }
+    const float *tail_logits = nullptr;
+    if (batch.n_tokens > 0)
+    {
+        if (llama_decode(ctx, batch) != 0)
+            return {};
+        tail_logits = llama_get_logits(ctx);
+        if (!tail_logits)
+            return {};
+    }
+    for (size_t i = 0; i < candidates.size(); ++i)
+    {
+        const auto &candidate = candidates[i];
+        auto &result = out[i];
+        for (size_t j = 1; j < candidate.size(); ++j)
+        {
+            const float *dist = tail_logits +
+                (first_tail_row[i] + j - 1) * static_cast<size_t>(n_vocab);
+            result.raw_logprob +=
+                dist[candidate[j]] - logsumexp(dist, n_vocab);
+        }
+        result.ok = std::isfinite(result.raw_logprob);
+        if (!result.ok)
+            return {};
+        result.scored_token_count = static_cast<int>(candidate.size());
+        result.avg_logprob =
+            result.raw_logprob / static_cast<float>(result.scored_token_count);
+    }
+    return out;
+}
+
 static ScoreResult score_candidate_core(
     llama_context *ctx,
     const llama_vocab *vocab,
@@ -460,6 +661,8 @@ Runner::Runner(const Options &opt) : opt_(opt)
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = opt_.n_ctx;
     cparams.n_batch = opt_.n_batch;
+    if (opt_.batched_tails)
+        cparams.n_seq_max = 12;
     cparams.n_threads = opt_.threads;
     cparams.n_threads_batch = opt_.threads;
     cparams.offload_kqv = opt_.offload_kqv;
@@ -539,10 +742,21 @@ std::vector<ScoreResult> Runner::score_candidates(
     std::vector<ScoreResult> out;
     out.reserve(tokenized.size());
     auto clear = [&] {
-        llama_kv_cache_seq_rm(ctx_, 0, 0, -1);
+        llama_kv_cache_seq_rm(ctx_, -1, 0, -1);
         impl_->kv.prev_tokens.clear();
     };
     clear();  // Reuse only inside one candidate set, never across requests.
+    if (score_mode == ScoreMode::WholeCandidate && opt_.shared_prompt)
+    {
+        // Batched tails are for benchmarking only; the normal mode uses
+        // the sequential suffix path to preserve scores near decision ties.
+        const int limit = std::min(opt_.n_ctx, opt_.n_batch);
+        auto faster = opt_.batched_tails
+            ? score_whole_with_batched_tails(ctx_, vocab_, prompt_tokens, tokenized, limit)
+            : score_whole_with_shared_prompt(ctx_, vocab_, prompt_tokens, tokenized, limit);
+        clear();
+        if (faster.size() == tokenized.size()) return faster;
+    }
     for (size_t i = 0; i < tokenized.size(); ++i)
     {
         out.push_back(score_candidate_core(
