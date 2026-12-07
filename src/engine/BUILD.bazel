@@ -239,6 +239,7 @@ mozc_cc_test(
         "//data_manager/testing:mock_mozc.data",
     ],
     deps = [
+        ":context_ai_conversion",
         ":engine",
         ":modules",
         ":supplemental_model_interface",
@@ -414,12 +415,38 @@ mozc_cc_library(
 )
 
 mozc_cc_library(
+    name = "context_ai_conversion",
+    srcs = ["context_ai_conversion.cc"],
+    hdrs = ["context_ai_conversion.h"],
+    deps = [
+        "//base:util",
+        "//converter:attribute",
+        "//converter:segments",
+        "@com_google_absl//absl/strings:string_view",
+    ],
+)
+
+mozc_cc_test(
+    name = "context_ai_conversion_test",
+    size = "small",
+    srcs = ["context_ai_conversion_test.cc"],
+    deps = [
+        ":context_ai_conversion",
+        "//converter:attribute",
+        "//converter:segments",
+        "//testing:gunit_main",
+        "@com_google_absl//absl/strings:string_view",
+    ],
+)
+
+mozc_cc_library(
     name = "engine_converter",
     srcs = ["context_ai_windows.cc", "engine_converter.cc"],
     hdrs = ["context_ai_windows.h", "engine_converter.h"],
     visibility = ["//session:__pkg__"],
     deps = [
         ":candidate_list",
+        ":context_ai_conversion",
         ":engine_converter_interface",
         ":engine_output",
         "//base:text_normalizer",

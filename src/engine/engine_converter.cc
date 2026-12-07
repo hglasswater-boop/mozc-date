@@ -57,6 +57,7 @@
 #include "converter/converter_interface.h"
 #include "converter/segments.h"
 #include "engine/candidate_list.h"
+#include "engine/context_ai_conversion.h"
 #include "engine/context_ai_windows.h"
 #include "engine/engine_converter_interface.h"
 #include "engine/engine_output.h"
@@ -179,53 +180,15 @@ bool EngineConverter::Convert(const composer::Composer& composer,
       !conversion_request.incognito_mode() && !context.suppress_suggestion() &&
       (!context.has_input_field_type() ||
        context.input_field_type() == commands::Context::NORMAL) &&
-      context.has_mozc_date_context_ai_text() &&
-      segments_.conversion_segments_size() == 1) {
-    const std::string& left = context.mozc_date_context_ai_text();
-    converter::Segment* segment = segments_.mutable_conversion_segment(0);
-    const auto key = segment->key();
-    using A = converter::Attribute;
-    using C = converter::Candidate;
-    constexpr uint32_t kProtected =
-        A::USER_DICTIONARY | A::USER_HISTORY_PREDICTION |
-        A::USER_SEGMENT_HISTORY_REWRITER | A::NO_MODIFICATION |
-        A::COMMAND_CANDIDATE | A::RERANKED;
-    constexpr uint32_t kDateFlags = A::NO_LEARNING | A::NO_VARIANTS_EXPANSION;
-    bool protected_list = left.empty() || left.size() > 576 ||
-                          key.empty() || key.size() > 96 ||
-                          !Util::IsScriptType(key, Util::HIRAGANA);
-    for (size_t i = 0; i < segment->candidates_size(); ++i) {
-      const C& c = segment->candidate(i);
-      if ((c.attributes & kProtected) ||
-          (c.category == C::OTHER && (c.attributes & kDateFlags) == kDateFlags)) {
-        protected_list = true;
-        break;
-      }
-    }
-    if (!protected_list && segment->candidates_size() > 1) {
-      auto eligible = [&](const C& c) {
-        return c.key == key && c.category == C::DEFAULT_CATEGORY &&
-               !(c.attributes & A::PARTIALLY_KEY_CONSUMED) &&
-               !c.value.empty() && c.value.size() <= 128 &&
-               c.value.find_first_of("\t\n\r\0", 0, 4) == std::string::npos;
-      };
-      if (eligible(segment->candidate(0))) {
-        std::vector<std::string> words;
-        std::vector<int> indices;
-        for (int i = 0; i < segment->candidates_size() && words.size() < 12; ++i) {
-          const C& c = segment->candidate(i);
-          if (!eligible(c)) continue;
-          words.push_back(c.value);
-          indices.push_back(i);
-        }
-        if (words.size() > 1) {
-          const unsigned rank = RankContextWithDeadline(
-              left, std::string(key), std::move(words),
-              std::chrono::milliseconds(150));
-          if (rank > 0 && rank < indices.size()) {
-            segment->move_candidate(indices[rank], 0);
-          }
-        }
+      context.has_mozc_date_context_ai_text()) {
+    if (auto input = BuildContextAiConversion(
+            segments_, context.mozc_date_context_ai_text())) {
+      const unsigned rank = RankContextWithDeadline(
+          std::move(input->left), std::move(input->reading),
+          std::move(input->words), std::chrono::milliseconds(150));
+      if (rank > 0 && rank < input->indices.size()) {
+        segments_.mutable_conversion_segment(input->target_segment)
+            ->move_candidate(input->indices[rank], 0);
       }
     }
   }

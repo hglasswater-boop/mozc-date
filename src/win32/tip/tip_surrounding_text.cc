@@ -117,8 +117,10 @@ class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
         if (composition && SUCCEEDED(composition->GetRange(&prefix)) &&
             prefix && SUCCEEDED(prefix->Collapse(edit_cookie, TF_ANCHOR_START)) &&
             SUCCEEDED(prefix->ShiftStart(edit_cookie, -120, &shifted, &halt_cond))) {
-          if (FAILED(TipRangeUtil::GetText(prefix.get(), edit_cookie,
-                      &result_.context_ai_preceding_text))) {
+          result_.has_context_ai_preceding_text = SUCCEEDED(
+              TipRangeUtil::GetText(prefix.get(), edit_cookie,
+                                    &result_.context_ai_preceding_text));
+          if (!result_.has_context_ai_preceding_text) {
             result_.context_ai_preceding_text.clear();
           }
         }

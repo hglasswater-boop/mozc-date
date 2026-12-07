@@ -29,6 +29,7 @@
 
 #include "engine/engine.h"
 
+#include <iostream>
 #include <memory>
 #include <array>
 #include <set>
@@ -43,6 +44,7 @@
 #include "dictionary/dictionary_token.h"
 #include "converter/converter_interface.h"
 #include "converter/segments.h"
+#include "engine/context_ai_conversion.h"
 #include "engine/modules.h"
 #include "engine/supplemental_model_interface.h"
 #include "protocol/engine_builder.pb.h"
@@ -273,6 +275,60 @@ TEST_F(EngineTest, DateTimeVocabularyConversion) {
       first += segment.candidate(0).value;
     }
     EXPECT_EQ(first, example.expected);
+  }
+}
+
+// Replay against the real OSS dictionary in CI. The TSV is synthetic test
+// data; never emit live IME input or surrounding text from production.
+TEST_F(EngineTest, ContextAiWholeInputCandidateTrace) {
+  EngineReloadResponse response;
+  ASSERT_TRUE(engine_->SendEngineReloadRequest(oss_request_));
+  ASSERT_TRUE(engine_->MaybeReloadEngine(&response));
+  struct Example {
+    const char* id;
+    const char* reading;
+    const char* committed;
+    const char* expected;
+  };
+  constexpr Example kExamples[] = {
+      {"house", "いえをたてる", "", "家を建てる"},
+      {"flag", "はたをたてる", "", "旗を立てる"},
+      {"plan", "けいかくをたてる", "", "計画を立てる"},
+      {"drawing", "えをかく", "", "絵を描く"},
+      {"scratch", "せなかをかく", "", "背中を掻く"},
+      {"brake", "ぶれーきがきく", "", "ブレーキが効く"},
+      {"house_committed", "たてる", "家を", "建てる"},
+      {"file", "ふぁいるにかくが", "", "ファイルに書くが"},
+      {"date", "きょう", "会議は", ""},
+  };
+  for (const auto& example : kExamples) {
+    SCOPED_TRACE(example.id);
+    const auto request = ConversionRequestBuilder().SetKey(example.reading)
+                             .Build();
+    Segments segments;
+    ASSERT_TRUE(engine_->GetConverter()->StartConversion(request, &segments));
+    std::string top;
+    std::string prefix;
+    for (size_t i = 0; i < segments.conversion_segments_size(); ++i) {
+      const auto& segment = segments.conversion_segment(i);
+      ASSERT_GT(segment.candidates_size(), 0);
+      if (i + 1 < segments.conversion_segments_size()) {
+        prefix += segment.candidate(0).value;
+      }
+      top += segment.candidate(0).value;
+    }
+    const auto input = BuildContextAiConversion(segments, example.committed);
+    std::cout << "CONTEXT_AI_V2\t" << example.id << '\t' << example.expected
+              << '\t' << top << '\t' << segments.conversion_segments_size();
+    if (input) {
+      std::cout << '\t' << prefix << '\t' << input->left << '\t'
+                << input->reading;
+      for (const auto& candidate : input->words) {
+        std::cout << '\t' << candidate;
+      }
+    }
+    std::cout << '\n';
+    if (std::string(example.id) == "date") EXPECT_FALSE(input);
   }
 }
 

@@ -44,6 +44,8 @@ namespace tsf {
 
 struct TipSurroundingTextInfo {
   std::wstring preceding_text;
+  // Separate from the string so an eligible empty prefix is distinguishable.
+  bool has_context_ai_preceding_text = false;
   std::wstring context_ai_preceding_text;
   std::wstring selected_text;
   std::wstring following_text;

@@ -1,0 +1,102 @@
+#include "engine/context_ai_conversion.h"
+
+#include <string>
+#include <vector>
+
+#include "absl/strings/string_view.h"
+#include "converter/attribute.h"
+#include "converter/segments.h"
+#include "testing/gunit.h"
+
+namespace mozc::engine {
+namespace {
+
+converter::Segment* AddSegment(absl::string_view key,
+                               const std::vector<std::string>& words,
+                               converter::Segments& segments) {
+  auto* segment = segments.add_segment();
+  segment->set_key(key);
+  for (const std::string& word : words) {
+    auto* candidate = segment->add_candidate();
+    candidate->key = std::string(key);
+    candidate->value = word;
+  }
+  return segment;
+}
+
+TEST(ContextAiConversionTest, IncludesEarlierSegmentsInUncommittedContext) {
+  for (const auto& value : {"家を", "旗を"}) {
+    converter::Segments segments;
+    auto* first = AddSegment("いえを", {value}, segments);
+    auto* last = AddSegment("たてる", {"立てる", "建てる"}, segments);
+    last->mutable_candidate(1)->key = "べつ";
+    last->add_candidate()->key = "たてる";
+    last->mutable_candidate(2)->value = "建てる";
+
+    const auto input = BuildContextAiConversion(segments, "次は、");
+    ASSERT_TRUE(input);
+    EXPECT_EQ(input->target_segment, 1);
+    EXPECT_EQ(input->left, std::string("次は、") + value);
+    EXPECT_EQ(input->reading, "たてる");
+    EXPECT_EQ(input->words, (std::vector<std::string>{"立てる", "建てる"}));
+    EXPECT_EQ(input->indices, (std::vector<int>{0, 2}));
+    EXPECT_EQ(first->candidate(0).value, value);
+    EXPECT_EQ(last->candidate(0).value, "立てる");
+  }
+}
+
+TEST(ContextAiConversionTest, SupportsEmptyCommittedTextOnlyWithEarlierSegment) {
+  converter::Segments segments;
+  AddSegment("たてる", {"立てる", "建てる"}, segments);
+  EXPECT_FALSE(BuildContextAiConversion(segments, ""));
+  ASSERT_TRUE(BuildContextAiConversion(segments, "家を"));
+
+  segments.Clear();
+  AddSegment("いえを", {"家を"}, segments);
+  AddSegment("たてる", {"立てる", "建てる"}, segments);
+  const auto input = BuildContextAiConversion(segments, "");
+  ASSERT_TRUE(input);
+  EXPECT_EQ(input->left, "家を");
+}
+
+TEST(ContextAiConversionTest, KeepsDatesAndExplicitUserChoicesProtected) {
+  converter::Segments segments;
+  auto* earlier = AddSegment("きょうは", {"今日は", "記号"}, segments);
+  auto* target = AddSegment("たてる", {"立てる", "建てる"}, segments);
+  ASSERT_TRUE(BuildContextAiConversion(segments, ""));
+  auto* alternate = earlier->mutable_candidate(1);
+  alternate->category = converter::Candidate::OTHER;
+  alternate->attributes = converter::Attribute::NO_LEARNING |
+                          converter::Attribute::NO_VARIANTS_EXPANSION;
+  EXPECT_FALSE(BuildContextAiConversion(segments, ""));
+  alternate->attributes = 0;
+  target->mutable_candidate(1)->attributes =
+      converter::Attribute::USER_DICTIONARY;
+  EXPECT_FALSE(BuildContextAiConversion(segments, ""));
+  target->mutable_candidate(1)->attributes = 0;
+  target->set_segment_type(converter::Segment::FIXED_VALUE);
+  EXPECT_FALSE(BuildContextAiConversion(segments, ""));
+}
+
+TEST(ContextAiConversionTest, BoundsContextCandidatesAndSegments) {
+  converter::Segments segments;
+  for (int i = 0; i < 3; ++i) {
+    AddSegment("まえに", {"前に"}, segments);
+  }
+  auto* target =
+      AddSegment("たてる", std::vector<std::string>(16, "立てる"), segments);
+  const auto input = BuildContextAiConversion(segments, "");
+  ASSERT_TRUE(input);
+  EXPECT_EQ(input->words.size(), 12);
+  EXPECT_EQ(input->indices.back(), 11);
+  EXPECT_FALSE(BuildContextAiConversion(segments, std::string(576, 'a')));
+  target->mutable_candidate(0)->attributes =
+      converter::Attribute::PARTIALLY_KEY_CONSUMED;
+  EXPECT_FALSE(BuildContextAiConversion(segments, "家を"));
+  target->mutable_candidate(0)->attributes = 0;
+  AddSegment("つづき", {"続き"}, segments);
+  EXPECT_FALSE(BuildContextAiConversion(segments, ""));
+}
+
+}  // namespace
+}  // namespace mozc::engine

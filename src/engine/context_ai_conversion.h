@@ -1,0 +1,30 @@
+#ifndef MOZC_ENGINE_CONTEXT_AI_CONVERSION_H_
+#define MOZC_ENGINE_CONTEXT_AI_CONVERSION_H_
+
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "absl/strings/string_view.h"
+#include "converter/segments.h"
+
+namespace mozc::engine {
+
+struct ContextAiConversion {
+  size_t target_segment;
+  std::string left;
+  std::string reading;
+  std::vector<std::string> words;
+  std::vector<int> indices;
+};
+
+// Called only after TSF has confirmed that the field can use contextual AI.
+// Reranks at most one segment, without composing new text or altering segment
+// boundaries. Existing protected results take priority over contextual AI.
+std::optional<ContextAiConversion> BuildContextAiConversion(
+    const converter::Segments& segments, absl::string_view committed_left);
+
+}  // namespace mozc::engine
+
+#endif  // MOZC_ENGINE_CONTEXT_AI_CONVERSION_H_
