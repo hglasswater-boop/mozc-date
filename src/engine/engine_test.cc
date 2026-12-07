@@ -243,6 +243,39 @@ TEST_F(EngineTest, KatakanaEnglishDictionary) {
   }
 }
 
+// Missing exact readings must enter the base candidate set without AI.
+TEST_F(EngineTest, DateTimeVocabularyConversion) {
+  EngineReloadResponse response;
+  ASSERT_TRUE(engine_->SendEngineReloadRequest(oss_request_));
+  ASSERT_TRUE(engine_->MaybeReloadEngine(&response));
+
+  struct Example {
+    absl::string_view reading;
+    absl::string_view expected;
+  };
+  constexpr std::array<Example, 3> kExamples = {{
+      {"じふんびょう", "時分秒"},
+      {"ねんがっぴ", "年月日"},
+      {"じこくひょう", "時刻表"},
+  }};
+  for (const auto& example : kExamples) {
+    SCOPED_TRACE(example.reading);
+    config::Config config;
+    const auto request =
+        ConversionRequestBuilder().SetConfig(config).SetKey(example.reading)
+            .Build();
+    Segments segments;
+    ASSERT_TRUE(engine_->GetConverter()->StartConversion(request, &segments));
+    std::string first;
+    for (size_t i = 0; i < segments.conversion_segments_size(); ++i) {
+      const auto& segment = segments.conversion_segment(i);
+      ASSERT_GT(segment.candidates_size(), 0);
+      first += segment.candidate(0).value;
+    }
+    EXPECT_EQ(first, example.expected);
+  }
+}
+
 // Tests the interaction with DataLoader for successful Engine
 // reload event.
 TEST_F(EngineTest, DataLoadSuccessfulScenarioTest) {
