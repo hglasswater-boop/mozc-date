@@ -45,6 +45,7 @@
 #include "converter/converter_interface.h"
 #include "converter/segments.h"
 #include "engine/candidate_list.h"
+#include "engine/context_ai_windows.h"
 #include "engine/engine_converter_interface.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -401,6 +402,7 @@ class EngineConverter : public EngineConverterInterface {
   std::shared_ptr<const config::Config> config_;
 
   EngineConverterInterface::State state_;
+  ContextAiDiagnostic context_ai_diagnostic_ = ContextAiDiagnostic::kNone;
 
   // Remembers request type to manage state.
   // TODO(team): Check whether we can switch behaviors using state_

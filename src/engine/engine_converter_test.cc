@@ -485,6 +485,44 @@ TEST_F(EngineConverterTest, Convert) {
   EXPECT_FALSE(IsCandidateListVisible(converter));
 }
 
+#ifdef _WIN32
+TEST_F(EngineConverterTest, ExplicitAiConversionShowsWhatActuallyRan) {
+  struct Example {
+    bool enabled;
+    bool wait;
+    const char* label;
+  };
+  const Example examples[] = {
+      {false, true, nullptr},
+      {true, false, "AI: 待たずに通常変換"},
+      {true, true, "AI: 文脈なし・対象外"},
+  };
+  composer_->InsertCharacterPreedit(kChars_Aiueo);
+  for (const auto& example : examples) {
+    auto config = std::make_shared<Config>(*config_);
+    config->set_use_mozc_date_context_model(example.enabled);
+    config->set_wait_for_mozc_date_context_model(example.wait);
+    auto mock_converter = std::make_shared<MockConverter>();
+    EngineConverter converter(mock_converter, request_, config);
+    Segments segments;
+    SetAiueo(&segments);
+    FillT13Ns(&segments, composer_.get());
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    auto preferences = converter.conversion_preferences();
+    preferences.request_context_ai = true;
+    ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance(),
+                                  preferences));
+    commands::Output output;
+    converter.FillOutput(*composer_, &output);
+    ASSERT_EQ(output.has_candidate_window(), example.label != nullptr);
+    if (example.label != nullptr) {
+      EXPECT_EQ(output.candidate_window().footer().label(), example.label);
+    }
+  }
+}
+#endif  // _WIN32
+
 TEST_F(EngineConverterTest, ConvertWithSpellingCorrection) {
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter converter(mock_converter, request_, config_);

@@ -20,7 +20,7 @@ using Rank = unsigned(__cdecl*)(const char*, const char*, const char*,
 struct Work {
   std::string left, reading;
   std::vector<std::string> words;
-  unsigned index = 0;
+  ContextAiResult result;
   bool done = false;
 };
 struct Native {
@@ -45,7 +45,7 @@ struct Native {
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (library) {
       rank = reinterpret_cast<Rank>(
-          GetProcAddress(library, "MozcDateRankContextV1"));
+          GetProcAddress(library, "MozcDateRankContextV2"));
     }
   }
   // Keep the DLL mapped until process exit, including its thread-local teardown.
@@ -62,16 +62,18 @@ class Worker {
     cv_.notify_all();
     thread_.join();
   }
-  unsigned Submit(std::shared_ptr<Work> w, std::chrono::milliseconds timeout) {
+  ContextAiResult Submit(std::shared_ptr<Work> w, std::chrono::milliseconds timeout) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     std::unique_lock lock(mutex_, std::try_to_lock);
-    if (!lock.owns_lock() || busy_ || stop_) return 0;
+    if (!lock.owns_lock() || busy_ || stop_) return {ContextAiDiagnostic::kBusy};
     busy_ = true;
     slot_ = w;
     cv_.notify_all();
     if (!cv_.wait_until(lock, deadline, [&] { return w->done; }) ||
-        std::chrono::steady_clock::now() > deadline) return 0;
-    return w->index;
+        std::chrono::steady_clock::now() > deadline) {
+      return {ContextAiDiagnostic::kTimeout};
+    }
+    return w->result;
   }
 
  private:
@@ -85,21 +87,26 @@ class Worker {
         if (stop_) return;
         w = std::move(slot_);
       }
-      unsigned result = 0;
+      ContextAiResult result;
       try {
         if (!native) native = std::make_unique<Native>();
         if (native->rank) {
           std::vector<const char*> words;
           for (const auto& word : w->words) words.push_back(word.c_str());
-          result = native->rank(native->model.c_str(), w->left.c_str(),
+          const unsigned index = native->rank(native->model.c_str(), w->left.c_str(),
               w->reading.c_str(), words.data(), static_cast<unsigned>(words.size()));
+          if (index < words.size()) {
+            result = {index ? ContextAiDiagnostic::kReranked
+                            : ContextAiDiagnostic::kUnchanged,
+                      index};
+          }
         }
       } catch (...) {
-        result = 0;
+        result = {};
       }
       {
         std::lock_guard lock(mutex_);
-        w->index = result < w->words.size() ? result : 0;
+        w->result = result;
         w->done = true;
         busy_ = false;
       }
@@ -116,10 +123,10 @@ class Worker {
 };
 }  // namespace
 
-unsigned RankContextWithDeadline(std::string left, std::string reading,
+ContextAiResult RankContextWithDeadline(std::string left, std::string reading,
                                   std::vector<std::string> words,
                                   std::chrono::milliseconds timeout) {
-  if (timeout.count() <= 0) return 0;
+  if (timeout.count() <= 0) return {};
   try {
     static Worker worker;
     auto w = std::make_shared<Work>();
@@ -128,14 +135,14 @@ unsigned RankContextWithDeadline(std::string left, std::string reading,
     w->words = std::move(words);
     return worker.Submit(std::move(w), timeout);
   } catch (...) {
-    return 0;
+    return {};
   }
 }
 }  // namespace mozc::engine
 #else
 namespace mozc::engine {
-unsigned RankContextWithDeadline(std::string, std::string,
+ContextAiResult RankContextWithDeadline(std::string, std::string,
                                   std::vector<std::string>,
-                                  std::chrono::milliseconds) { return 0; }
+                                  std::chrono::milliseconds) { return {}; }
 }  // namespace mozc::engine
 #endif
