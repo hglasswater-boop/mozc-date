@@ -69,12 +69,14 @@ assert not rows["date"][3], "Protected date must not reach the model"
 # This is a focused diagnostic set, not an independent quality benchmark.
 from statistics import median
 
-caps = (2, 3, 4, 6, 8, 12)
+caps = (3,) if '--release-gate' in sys.argv[3:] else (2, 3, 4, 6, 8, 12)
 for cap in caps:
     native_hits = model_hits = deadline_hits = 0
     deadlines = preserved = 0
     improvements = regressions = 0
     batch = []
+    house_in_budget = 0
+    date_and_stock_controls_ok = True
     for case, (expected, original, _, request) in rows.items():
         if not request:
             continue
@@ -89,6 +91,10 @@ for cap in caps:
         times = [elapsed for _, elapsed in samples]
         batch.extend(times)
         under = sum(elapsed <= 150 for elapsed in times)
+        if case == 'house' and result == expected:
+            house_in_budget = under
+        if original == expected and result != expected and under:
+            date_and_stock_controls_ok = False
         deadline_hits += under * (result == expected)
         deadline_hits += (len(times) - under) * (original == expected)
         native_hits += original == expected
@@ -109,3 +115,10 @@ for cap in caps:
           f"within150ms={deadlines}/{len(batch)} median_ms={median(batch):.1f} "
           f"preserved_full={preserved} improvements={improvements} "
           f"regressions={regressions}")
+
+    if "--release-gate" in sys.argv[3:]:
+        assert cap == 3
+        assert house_in_budget >= 2, house_in_budget
+        assert deadlines >= 3 * len(batch) // 4, (deadlines, len(batch))
+        assert date_and_stock_controls_ok and deadline_hits > native_hits * 3
+        print(f"RELEASE_SPEED_GATE passed within150={deadlines}/{len(batch)} house={house_in_budget}/3")

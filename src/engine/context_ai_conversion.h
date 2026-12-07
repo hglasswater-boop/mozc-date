@@ -11,6 +11,9 @@
 
 namespace mozc::engine {
 
+// The offline comparison can request a wider pool under identical rules.
+inline constexpr size_t kContextAiLiveCandidateLimit = 3;
+
 struct ContextAiConversion {
   size_t target_segment;
   std::string left;
@@ -23,7 +26,8 @@ struct ContextAiConversion {
 // Reranks at most one segment, without composing new text or altering segment
 // boundaries. Existing protected results take priority over contextual AI.
 std::optional<ContextAiConversion> BuildContextAiConversion(
-    const converter::Segments& segments, absl::string_view committed_left);
+    const converter::Segments& segments, absl::string_view committed_left,
+    size_t max_candidates = 12);
 
 }  // namespace mozc::engine
 

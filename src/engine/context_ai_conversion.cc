@@ -45,9 +45,11 @@ bool IsEligible(const Candidate& c, absl::string_view key) {
 }  // namespace
 
 std::optional<ContextAiConversion> BuildContextAiConversion(
-    const converter::Segments& segments, absl::string_view committed_left) {
+    const converter::Segments& segments, absl::string_view committed_left,
+    size_t max_candidates) {
   const size_t n = segments.conversion_segments_size();
-  if (n == 0 || n > kMaxSegments || committed_left.size() > kMaxLeftBytes) {
+  if (n == 0 || n > kMaxSegments || committed_left.size() > kMaxLeftBytes ||
+      max_candidates < 2 || max_candidates > kMaxCandidates) {
     return std::nullopt;
   }
 
@@ -76,7 +78,7 @@ std::optional<ContextAiConversion> BuildContextAiConversion(
     }
     input.reading = std::string(key);
     for (size_t j = 0; j < segment.candidates_size() &&
-                       input.words.size() < kMaxCandidates; ++j) {
+                       input.words.size() < max_candidates; ++j) {
       const Candidate& candidate = segment.candidate(j);
       if (!IsEligible(candidate, key)) continue;
       input.words.push_back(candidate.value);

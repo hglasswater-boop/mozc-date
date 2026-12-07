@@ -89,6 +89,13 @@ TEST(ContextAiConversionTest, BoundsContextCandidatesAndSegments) {
   ASSERT_TRUE(input);
   EXPECT_EQ(input->words.size(), 12);
   EXPECT_EQ(input->indices.back(), 11);
+  const auto live =
+      BuildContextAiConversion(segments, "", kContextAiLiveCandidateLimit);
+  ASSERT_TRUE(live);
+  EXPECT_EQ(live->indices, (std::vector<int>{0, 1, 2}));
+  EXPECT_EQ(target->candidates_size(), 16);
+  EXPECT_FALSE(BuildContextAiConversion(segments, "", 1));
+  EXPECT_FALSE(BuildContextAiConversion(segments, "", 13));
   EXPECT_FALSE(BuildContextAiConversion(segments, std::string(576, 'a')));
   target->mutable_candidate(0)->attributes =
       converter::Attribute::PARTIALLY_KEY_CONSUMED;

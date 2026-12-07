@@ -156,6 +156,7 @@ bool EngineConverter::Convert(const composer::Composer& composer,
   DCHECK(request_);
   DCHECK(config_);
   ConversionRequest::Options options;
+  context_ai_diagnostic_ = ContextAiDiagnostic::kNone;
   options.enable_user_history_for_conversion = preferences.use_history;
   SetRequestType(ConversionRequest::CONVERSION, options);
   const ConversionRequest conversion_request =
@@ -174,32 +175,45 @@ bool EngineConverter::Convert(const composer::Composer& composer,
   }
 
 #ifdef _WIN32
-  if (preferences.request_context_ai &&
-      config_->use_mozc_date_context_model() &&
-      config_->wait_for_mozc_date_context_model() &&
-      !conversion_request.incognito_mode() && !context.suppress_suggestion() &&
-      (!context.has_input_field_type() ||
-       context.input_field_type() == commands::Context::NORMAL) &&
-      context.has_mozc_date_context_ai_text()) {
-    if (auto input = BuildContextAiConversion(
-            segments_, context.mozc_date_context_ai_text())) {
-      const unsigned rank = RankContextWithDeadline(
+  const bool show_context_ai_status =
+      preferences.request_context_ai && config_->use_mozc_date_context_model();
+  if (show_context_ai_status && !config_->wait_for_mozc_date_context_model()) {
+    context_ai_diagnostic_ = ContextAiDiagnostic::kNoWait;
+  } else if (show_context_ai_status &&
+             (conversion_request.incognito_mode() ||
+              context.suppress_suggestion() ||
+              (context.has_input_field_type() &&
+               context.input_field_type() != commands::Context::NORMAL))) {
+    context_ai_diagnostic_ = ContextAiDiagnostic::kProtected;
+  } else if (show_context_ai_status &&
+             !context.has_mozc_date_context_ai_text()) {
+    context_ai_diagnostic_ = ContextAiDiagnostic::kNoContext;
+  } else if (show_context_ai_status) {
+    const auto& left = context.mozc_date_context_ai_text();
+    if (left.empty() && segments_.conversion_segments_size() <= 1) {
+      context_ai_diagnostic_ = ContextAiDiagnostic::kNoContext;
+    } else if (auto input = BuildContextAiConversion(
+                   segments_, left, kContextAiLiveCandidateLimit)) {
+      const ContextAiResult result = RankContextWithDeadline(
           std::move(input->left), std::move(input->reading),
           std::move(input->words), std::chrono::milliseconds(150));
-      if (rank > 0 && rank < input->indices.size()) {
+      context_ai_diagnostic_ = result.diagnostic;
+      if (result.index > 0 && result.index < input->indices.size()) {
         segments_.mutable_conversion_segment(input->target_segment)
-            ->move_candidate(input->indices[rank], 0);
+            ->move_candidate(input->indices[result.index], 0);
       }
+    } else {
+      context_ai_diagnostic_ = ContextAiDiagnostic::kNoCandidates;
     }
   }
 #endif
 
   segment_index_ = 0;
   state_ = CONVERSION;
-  // If TalkBack is enabled, the candidate list should be always visible to
-  // propagate the candidate words to TalkBack. Otherwise, the candidate list
-  // is not visible on the first conversion.
-  candidate_list_visible_ = request_->is_a11y_talkback_enabled();
+  // Show the list on the first explicit AI conversion so its status is
+  // immediately visible, and preserve the existing TalkBack behavior.
+  candidate_list_visible_ = request_->is_a11y_talkback_enabled() ||
+                            context_ai_diagnostic_ != ContextAiDiagnostic::kNone;
   UpdateCandidateList();
   InitializeSelectedCandidateIndices();
   return true;
@@ -1357,6 +1371,7 @@ EngineConverter* EngineConverter::Clone() const {
 void EngineConverter::ResetResult() { result_.Clear(); }
 
 void EngineConverter::ResetState() {
+  context_ai_diagnostic_ = ContextAiDiagnostic::kNone;
   state_ = COMPOSITION;
   segment_index_ = 0;
   previous_suggestions_.clear();
@@ -1735,6 +1750,26 @@ void EngineConverter::FillCandidateWindow(
   const Segment& segment = segments_.conversion_segment(segment_index_);
   output::FillCandidateWindow(segment, candidate_list_, position,
                               candidate_window);
+
+  if (CheckState(CONVERSION) &&
+      request_type_ == ConversionRequest::CONVERSION) {
+    const char* label = nullptr;
+    switch (context_ai_diagnostic_) {
+      case ContextAiDiagnostic::kNone: break;
+      case ContextAiDiagnostic::kNoWait: label = "AI: 待たずに通常変換"; break;
+      case ContextAiDiagnostic::kNoContext: label = "AI: 文脈なし・対象外"; break;
+      case ContextAiDiagnostic::kProtected: label = "AI: 保護対象・通常変換"; break;
+      case ContextAiDiagnostic::kNoCandidates: label = "AI: 比較対象外・通常変換"; break;
+      case ContextAiDiagnostic::kBusy: label = "AI: 処理中のため通常変換"; break;
+      case ContextAiDiagnostic::kTimeout: label = "AI: 時間切れ・通常変換"; break;
+      case ContextAiDiagnostic::kUnavailable: label = "AI: 利用できないため通常変換"; break;
+      case ContextAiDiagnostic::kUnchanged: label = "AI: 判定済み・順位変更なし"; break;
+      case ContextAiDiagnostic::kReranked: label = "AI: 第1候補を変更"; break;
+    }
+    if (label) {
+      candidate_window->mutable_footer()->set_label(label);
+    }
+  }
 
   // Shortcut keys
   if (CheckState(PREDICTION | CONVERSION)) {
