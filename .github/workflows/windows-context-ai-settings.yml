@@ -7,7 +7,7 @@ permissions:
 
 concurrency:
   group: windows-context-ai-settings-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build_x64:
@@ -205,7 +205,7 @@ jobs:
           python .github/scripts/release_validation.py manifest --expected release-version.json --test-targets test-targets.json --commit $commit --expected-commit $env:GITHUB_SHA --repository $env:GITHUB_REPOSITORY --run-url $runUrl --event $env:GITHUB_EVENT_NAME --msi Mozc64_x64.msi --msi-metadata msi-metadata.json --output release-manifest.json --summary $env:GITHUB_STEP_SUMMARY
           if ($LASTEXITCODE -ne 0) { throw 'Could not record verified release evidence.' }
 
-      - name: Test the exact installer upgrade from GitHub Latest v1.0.3.0
+      - name: Test the versioned MSI upgrade from GitHub Latest v1.0.3.0
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -231,7 +231,7 @@ jobs:
           }
           Install previous.msi
           if ((InstalledServer).VersionInfo.FileVersion -ne '101.0.3.0') { throw 'Unexpected previous version' }
-          Install Mozc64_x64.msi
+          Install Mozc64_x64-v1.0.4.0.msi
           $current = InstalledServer
           if ($current.VersionInfo.FileVersion -ne '101.0.4.0') { throw 'Unexpected updated version' }
           python -X utf8 tools/context-ai-native/verify_payload.py $current.DirectoryName
@@ -289,7 +289,7 @@ jobs:
           ### Windows x64
           - AIの設定は新しい「変換」タブに移動しました。「日付」タブには日付・時刻の設定だけを残しました。
           - AIを待つ場合の上限を0.05〜1.00秒から選べます。初期値は0.15秒。「待たない」も選べます。
-          - 手動インストール用は `Mozc64_x64-v1.0.4.0.msi` です。旧版の自動更新用に従来のファイル名も維持しています。内容は同じです。
+          - 今回は `Mozc64_x64-v1.0.4.0.msi` をダウンロードして手動でインストールできます。この版の自動更新は次回以降、バージョン付きMSIと対応するSHA-256ファイルを優先します。
           - 更新後はWindowsを再起動してください。Windowsの自動テストと旧版からの上書きは確認済みですが、実際のアプリでのキー入力は未検証です。
           EOF_NOTES
           gh release create "$tag" "${assets[@]}" \

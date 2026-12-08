@@ -15,24 +15,31 @@ $env:LOCALAPPDATA = $global:UpdaterFixture.stateDirectory
 $global:LASTEXITCODE = 0
 function Invoke-RestMethod {
   param($Uri, $Headers)
+  $assets = @()
+  foreach ($name in $global:UpdaterFixture.assets) {
+    $assets += [pscustomobject]@{ name = $name; browser_download_url = "fixture:$name" }
+  }
   return [pscustomobject]@{
     tag_name = $global:UpdaterFixture.tag
-    assets = @(
-      [pscustomobject]@{ name = 'Mozc64_x64.msi'; browser_download_url = 'fixture:msi' },
-      [pscustomobject]@{ name = 'Mozc64_x64.msi.sha256'; browser_download_url = 'fixture:checksum' }
-    )
+    assets = $assets
   }
 }
 function Invoke-WebRequest {
   param([switch]$UseBasicParsing, [string]$Uri, $Headers, [string]$OutFile)
-  if ($Uri -eq 'fixture:msi') {
+  $name = Split-Path -Leaf $OutFile
+  if ($Uri -cne "fixture:$name" -or $name -cnotin $global:UpdaterFixture.assets) {
+    throw "Unexpected network request: $Uri"
+  }
+  Add-Content -LiteralPath $global:UpdaterFixture.downloads -Value $name -Encoding ASCII
+  if ($name.EndsWith('.msi', [StringComparison]::Ordinal)) {
     Copy-Item -LiteralPath $global:UpdaterFixture.payload -Destination $OutFile
   }
-  elseif ($Uri -eq 'fixture:checksum') {
+  elseif ($name.EndsWith('.msi.sha256', [StringComparison]::Ordinal)) {
     $hash = (Get-FileHash -LiteralPath $global:UpdaterFixture.payload -Algorithm SHA256).Hash.ToLowerInvariant()
-    Set-Content -LiteralPath $OutFile -Value "$hash  Mozc64_x64.msi" -Encoding ASCII
+    if ($global:UpdaterFixture.corruptHash) { $hash = '0' * 64 }
+    Set-Content -LiteralPath $OutFile -Value "$hash  $name" -Encoding ASCII
   }
-  else { throw "Unexpected network request: $Uri" }
+  else { throw "Unexpected asset: $name" }
 }
 function Start-Process {
   param([string]$FilePath, [string[]]$ArgumentList, [string]$Verb,
@@ -56,7 +63,10 @@ function Assert-Equal($Actual, $Expected, [string]$Message) {
   if ($Actual -ne $Expected) { throw "$Message`: expected '$Expected', got '$Actual'" }
 }
 
-function Invoke-UpdaterCase([string]$Name, [string]$Tag, [string]$Current = '', [bool]$Check = $false) {
+function Invoke-UpdaterCase(
+    [string]$Name, [string]$Tag, [string]$Current = '', [bool]$Check = $false,
+    [string[]]$Assets = @('Mozc64_x64.msi', 'Mozc64_x64.msi.sha256'),
+    [bool]$CorruptHash = $false) {
   $caseDirectory = Join-Path $testRoot $Name
   $null = New-Item -ItemType Directory -Path $caseDirectory
   $payload = Join-Path $caseDirectory 'fake.msi'
@@ -68,6 +78,9 @@ function Invoke-UpdaterCase([string]$Name, [string]$Tag, [string]$Current = '', 
     check = $Check
     stateDirectory = Join-Path $caseDirectory 'state'
     payload = $payload
+    assets = $Assets
+    corruptHash = $CorruptHash
+    downloads = Join-Path $caseDirectory 'downloads.txt'
     invocation = Join-Path $caseDirectory 'installer-arguments.json'
   }
   $fixture | ConvertTo-Json | Set-Content -LiteralPath $fixturePath -Encoding UTF8
@@ -128,7 +141,32 @@ try {
     if ($result.Code -eq 0) { throw "Invalid tag was accepted: $tag" }
     Assert-Equal $result.InvokedInstaller $false "Invalid tag $tag"
   }
-  Write-Output 'Updater version checks passed (27 cases, Windows PowerShell).'
+  $legacy = @('Mozc64_x64.msi', 'Mozc64_x64.msi.sha256')
+  $versioned = @('Mozc64_x64-v1.0.5.0.msi', 'Mozc64_x64-v1.0.5.0.msi.sha256')
+  foreach ($case in @(
+      @{ Name = 'versioned-only'; Assets = $versioned; Expected = $versioned },
+      @{ Name = 'prefer-versioned'; Assets = ($versioned + $legacy); Expected = $versioned },
+      @{ Name = 'legacy-only'; Assets = ($legacy + 'Mozc64_x64-v1.0.6.0.msi'); Expected = $legacy }
+  )) {
+    $result = Invoke-UpdaterCase -Name $case.Name -Tag 'v1.0.5.0' -Current '1.0.4.0' -Assets $case.Assets
+    Assert-Equal $result.Code 0 "$($case.Name): $($result.Output)"
+    Assert-Equal $result.InvokedInstaller $true $case.Name
+    $downloaded = @(Get-Content -LiteralPath $result.Fixture.downloads)
+    Assert-Equal ($downloaded -join ',') ($case.Expected -join ',') "$($case.Name) matching pair"
+    $args = Get-Content -LiteralPath $result.Fixture.invocation -Raw | ConvertFrom-Json
+    Assert-Equal ([IO.Path]::GetFileName($args[1].Trim('"'))) $case.Expected[0] "$($case.Name) install filename"
+  }
+
+  foreach ($case in @(
+      @{ Name = 'missing-versioned-checksum'; Assets = ($legacy + $versioned[0]); Corrupt = $false },
+      @{ Name = 'missing-versioned-msi'; Assets = ($legacy + $versioned[1]); Corrupt = $false },
+      @{ Name = 'versioned-checksum-mismatch'; Assets = ($versioned + $legacy); Corrupt = $true }
+  )) {
+    $result = Invoke-UpdaterCase -Name $case.Name -Tag 'v1.0.5.0' -Current '1.0.4.0' -Assets $case.Assets -CorruptHash $case.Corrupt
+    if ($result.Code -eq 0) { throw "$($case.Name) update did not fail" }
+    Assert-Equal $result.InvokedInstaller $false "$($case.Name) must not invoke installer"
+  }
+  Write-Output 'Updater version and installer asset selection checks passed (33 cases, Windows PowerShell).'
 }
 finally {
   $resolvedRoot = [IO.Path]::GetFullPath($testRoot)

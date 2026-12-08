@@ -10,8 +10,6 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $Repository = "hglasswater-boop/mozc-date"
-$InstallerAssetName = "Mozc64_x64.msi"
-$ChecksumAssetName = "$InstallerAssetName.sha256"
 # Keep the existing update history and logs across the product rename.
 $StateDirectory = Join-Path $env:LOCALAPPDATA "MozcDateEnglish"
 $InstalledReleaseFile = Join-Path $StateDirectory "last-installed-release.txt"
@@ -33,7 +31,7 @@ function Get-LatestRelease {
 }
 
 function Get-ReleaseAsset([object]$Release, [string]$Name) {
-  $asset = $Release.assets | Where-Object { $_.name -eq $Name } | Select-Object -First 1
+  $asset = $Release.assets | Where-Object { $_.name -ceq $Name } | Select-Object -First 1
   if (-not $asset) {
     throw "Release '$($Release.tag_name)' に $Name がありません。"
   }
@@ -108,6 +106,14 @@ if (Test-Path $InstalledReleaseFile) {
   }
 }
 
+# Prefer the exact tag-qualified pair. Legacy names are supported only when
+# neither versioned asset is present, to avoid silently accepting a partial release.
+$versionedName = "Mozc64_x64-$tag.msi"
+$hasVersionedAsset = @($release.assets | Where-Object {
+  $_.name -ceq $versionedName -or $_.name -ceq "$versionedName.sha256"
+}).Count -gt 0
+$InstallerAssetName = if ($hasVersionedAsset) { $versionedName } else { "Mozc64_x64.msi" }
+$ChecksumAssetName = "$InstallerAssetName.sha256"
 $installerAsset = Get-ReleaseAsset $release $InstallerAssetName
 $checksumAsset = Get-ReleaseAsset $release $ChecksumAssetName
 $tempDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ("mozc-date-update-" + [Guid]::NewGuid().ToString("N"))
