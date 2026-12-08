@@ -1,7 +1,7 @@
-name: mozc-date Windows v1.0.4.0 AI settings verification
+name: mozc-date Windows v1.0.4.0 release gates
 on:
   push:
-    branches: [experiment/context-ai-timeout]
+    branches: [release/context-ai-v1.0.4.0]
 permissions:
   contents: read
 
@@ -67,7 +67,7 @@ jobs:
         run: |
           $arguments = @('configure', '--version-file', 'src/product_version.txt', '--materialize-version-file', '--env-file', $env:GITHUB_ENV,
                          '--output', 'release-version.json', '--test-targets', 'test-targets.json', '--pe-targets', 'pe-targets.json')
-          if ($env:GITHUB_REF -eq 'refs/heads/experiment/context-ai-timeout') {
+          if ($env:GITHUB_REF -eq 'refs/heads/release/context-ai-v1.0.4.0') {
             $publishedTags = @(gh api "repos/$($env:GITHUB_REPOSITORY)/releases?per_page=100" --paginate --jq '.[] | select(.draft == false) | .tag_name')
             if ($LASTEXITCODE -ne 0) { throw 'Could not read published release tags.' }
             ConvertTo-Json -InputObject @($publishedTags) | Set-Content -LiteralPath 'previous-release-tags.json' -Encoding utf8
@@ -169,6 +169,14 @@ jobs:
           Copy-Item -LiteralPath $msi -Destination 'Mozc64_x64.msi'
           $hash = (Get-FileHash -LiteralPath 'Mozc64_x64.msi' -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -LiteralPath 'Mozc64_x64.msi.sha256' -Value "$hash  Mozc64_x64.msi" -Encoding ascii
+          $version = (Get-Content -LiteralPath src/product_version.txt -Raw).Trim()
+          if ($version -ne '1.0.4.0') { throw 'Unexpected manual installer version' }
+          $manual = "Mozc64_x64-v$version.msi"
+          Copy-Item -LiteralPath 'Mozc64_x64.msi' -Destination $manual
+          if ((Get-FileHash -LiteralPath $manual -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash) {
+            throw 'Versioned MSI differs from the updater MSI'
+          }
+          Set-Content -LiteralPath "$manual.sha256" -Value "$hash  $manual" -Encoding ascii
 
       - name: Verify the files actually shipped in the MSI
         shell: pwsh
@@ -239,6 +247,70 @@ jobs:
           path: |
             Mozc64_x64.msi
             Mozc64_x64.msi.sha256
+            Mozc64_x64-v1.0.4.0.msi
+            Mozc64_x64-v1.0.4.0.msi.sha256
             release-manifest.json
             update-mozc-date.ps1
           if-no-files-found: error
+
+  publish:
+    if: github.repository == 'hglasswater-boop/mozc-date' && github.ref == 'refs/heads/release/context-ai-v1.0.4.0'
+    needs: build_x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify and publish the tested installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GH_REPO="$GITHUB_REPOSITORY"
+          tag=v1.0.4.0
+          manual="Mozc64_x64-$tag.msi"
+          assets=("$manual" "$manual.sha256" Mozc64_x64.msi Mozc64_x64.msi.sha256 release-manifest.json update-mozc-date.ps1)
+          gh api "repos/$GH_REPO/releases/latest" --jq .tag_name | grep -Fx 'v1.0.3.0'
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Refusing to replace an existing release" >&2
+            exit 1
+          fi
+          gh run download "$GITHUB_RUN_ID" --repo "$GH_REPO" --name Mozc64_x64-v1.0.4.0-verified
+          sha256sum --check --strict Mozc64_x64.msi.sha256 "$manual.sha256"
+          cmp Mozc64_x64.msi "$manual"
+          hash="$(sha256sum Mozc64_x64.msi | cut -d' ' -f1)"
+          jq -e --arg sha "$GITHUB_SHA" --arg hash "$hash" --arg repo "$GH_REPO" --arg run "$GITHUB_RUN_ID" \
+            '.product_version == "1.0.4.0" and .msi_version == "101.0.4" and .commit == $sha and .repository == $repo and (.ci_run_url | endswith("/" + $run)) and .installer.name == "Mozc64_x64.msi" and .installer.sha256 == $hash' release-manifest.json
+          test -s update-mozc-date.ps1
+          grep -q 'releases/latest' update-mozc-date.ps1
+          cat > notes.md <<'EOF_NOTES'
+          ### Windows x64
+          - AIの設定は新しい「変換」タブに移動しました。「日付」タブには日付・時刻の設定だけを残しました。
+          - AIを待つ場合の上限を0.05〜1.00秒から選べます。初期値は0.15秒。「待たない」も選べます。
+          - 手動インストール用は `Mozc64_x64-v1.0.4.0.msi` です。旧版の自動更新用に従来のファイル名も維持しています。内容は同じです。
+          - 更新後はWindowsを再起動してください。Windowsの自動テストと旧版からの上書きは確認済みですが、実際のアプリでのキー入力は未検証です。
+          EOF_NOTES
+          gh release create "$tag" "${assets[@]}" \
+            --target "$GITHUB_SHA" --title "mozc-date $tag" --notes-file notes.md --draft
+          gh release view "$tag" --json assets,isDraft |
+            jq -e --arg manual "$manual" '.isDraft and (([.assets[].name]|sort) == ([$manual, $manual + ".sha256", "Mozc64_x64.msi", "Mozc64_x64.msi.sha256", "release-manifest.json", "update-mozc-date.ps1"]|sort))'
+          mkdir downloaded
+          gh release download "$tag" --dir downloaded
+          for f in "${assets[@]}"; do
+            cmp "$f" "downloaded/$f"
+          done
+          gh api "repos/$GH_REPO/releases/latest" --jq .tag_name | grep -Fx 'v1.0.3.0'
+          gh release edit "$tag" --draft=false --latest
+          gh api "repos/$GH_REPO/git/ref/tags/$tag" |
+            jq -e --arg sha "$GITHUB_SHA" '.object.type == "commit" and .object.sha == $sha'
+          for attempt in 1 2 3 4 5; do
+            if gh api "repos/$GH_REPO/releases/latest" |
+                jq -e --arg tag "$tag" --arg digest "sha256:$hash" --arg manual "$manual" \
+                  '.tag_name == $tag and (.draft|not) and (.prerelease|not) and (([.assets[] | select(.digest == $digest) | .name] | sort) == ([$manual, "Mozc64_x64.msi"] | sort))'; then
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
