@@ -6,7 +6,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-release-v1.0.4.0-${{ github.ref }}
+  group: windows-context-ai-settings-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
