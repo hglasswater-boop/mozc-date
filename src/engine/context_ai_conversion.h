@@ -1,6 +1,8 @@
 #ifndef MOZC_ENGINE_CONTEXT_AI_CONVERSION_H_
 #define MOZC_ENGINE_CONTEXT_AI_CONVERSION_H_
 
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -13,6 +15,10 @@ namespace mozc::engine {
 
 // The offline comparison can request a wider pool under identical rules.
 inline constexpr size_t kContextAiLiveCandidateLimit = 3;
+
+inline constexpr std::chrono::milliseconds ContextAiWaitDuration(int ms) {
+  return std::chrono::milliseconds(std::clamp(ms, 50, 1000));
+}
 
 struct ContextAiConversion {
   size_t target_segment;

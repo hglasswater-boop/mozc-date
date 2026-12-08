@@ -32,11 +32,13 @@
 
 #include <QAbstractItemModel>
 #include <QAbstractItemView>
+#include <QDoubleSpinBox>
 #include <QListWidget>
 #include <QListWidgetItem>
 #include <QMessageBox>
 #include <QSignalBlocker>
 #include <QStringList>
+#include <QtGlobal>
 #include <algorithm>
 #include <cstdint>
 #include <istream>
@@ -110,6 +112,24 @@ ConfigDialog::ConfigDialog()
       initial_use_keyboard_to_change_preedit_method_(false),
       initial_use_mode_indicator_(true) {
   setupUi(this);
+#ifdef _WIN32
+  const auto update_context_model_controls = [this] {
+    const bool enabled = contextModelCheckBox->isChecked();
+    contextModelWaitCheckBox->setEnabled(enabled);
+    contextModelTimeoutSpinBox->setEnabled(
+        enabled && contextModelWaitCheckBox->isChecked());
+  };
+  connect(contextModelCheckBox, &QCheckBox::toggled, this,
+          update_context_model_controls);
+  connect(contextModelWaitCheckBox, &QCheckBox::toggled, this,
+          update_context_model_controls);
+  connect(contextModelTimeoutSpinBox, &QDoubleSpinBox::valueChanged, this,
+          [this](double) { EnableApplyButton(); });
+  update_context_model_controls();
+#else
+  configDialogTabWidget->removeTab(
+      configDialogTabWidget->indexOf(contextModelTab));
+#endif
   setStyleSheet(QString::fromUtf8(kQss.data(), kQss.size()));
 
   // Remove the context help button (question mark button) from the window.
@@ -141,8 +161,7 @@ ConfigDialog::ConfigDialog()
 
 #if defined(__linux__)
   // The last "misc" tab has no valid configs on Linux
-  constexpr int kMiscTabIndex = 6;
-  configDialogTabWidget->removeTab(kMiscTabIndex);
+  configDialogTabWidget->removeTab(configDialogTabWidget->indexOf(miscTab));
 #endif  // __linux__
 #endif  // NDEBUG
 
@@ -681,6 +700,11 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
   SET_CHECKBOX(contextModelCheckBox, use_mozc_date_context_model);
   SET_CHECKBOX(contextModelWaitCheckBox, wait_for_mozc_date_context_model);
   {
+    const QSignalBlocker blocker(contextModelTimeoutSpinBox);
+    contextModelTimeoutSpinBox->setValue(
+        config.mozc_date_context_model_timeout_ms() / 1000.0);
+  }
+  {
     const QSignalBlocker blocker(dateConversionFormatListWidget);
     dateConversionFormatListWidget->clear();
     for (const std::string &format : config.date_conversion_custom_formats()) {
@@ -792,6 +816,9 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
   GET_CHECKBOX(dateConversionCheckBox, use_date_conversion);
   GET_CHECKBOX(contextModelCheckBox, use_mozc_date_context_model);
   GET_CHECKBOX(contextModelWaitCheckBox, wait_for_mozc_date_context_model);
+  contextModelTimeoutSpinBox->interpretText();
+  config->set_mozc_date_context_model_timeout_ms(
+      qRound(contextModelTimeoutSpinBox->value() * 1000));
   config->clear_date_conversion_custom_formats();
   std::string first_date_conversion_format;
   for (int i = 0; i < dateConversionFormatListWidget->count(); ++i) {

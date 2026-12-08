@@ -24,6 +24,14 @@ converter::Segment* AddSegment(absl::string_view key,
   return segment;
 }
 
+TEST(ContextAiConversionTest, WaitDurationHonorsSettingAndBounds) {
+  EXPECT_EQ(ContextAiWaitDuration(150).count(), 150);
+  EXPECT_EQ(ContextAiWaitDuration(700).count(), 700);
+  EXPECT_EQ(ContextAiWaitDuration(-1).count(), 50);
+  EXPECT_EQ(ContextAiWaitDuration(0).count(), 50);
+  EXPECT_EQ(ContextAiWaitDuration(1001).count(), 1000);
+}
+
 TEST(ContextAiConversionTest, IncludesEarlierSegmentsInUncommittedContext) {
   for (const auto& value : {"家を", "旗を"}) {
     converter::Segments segments;

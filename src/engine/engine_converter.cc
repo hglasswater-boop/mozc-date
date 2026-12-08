@@ -196,7 +196,8 @@ bool EngineConverter::Convert(const composer::Composer& composer,
                    segments_, left, kContextAiLiveCandidateLimit)) {
       const ContextAiResult result = RankContextWithDeadline(
           std::move(input->left), std::move(input->reading),
-          std::move(input->words), std::chrono::milliseconds(150));
+          std::move(input->words),
+          ContextAiWaitDuration(config_->mozc_date_context_model_timeout_ms()));
       context_ai_diagnostic_ = result.diagnostic;
       if (result.index > 0 && result.index < input->indices.size()) {
         segments_.mutable_conversion_segment(input->target_segment)
