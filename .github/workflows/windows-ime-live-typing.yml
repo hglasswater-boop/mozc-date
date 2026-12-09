@@ -19,7 +19,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download 48231391503 -n Mozc64_x64-v1.0.4.0-verified --dir package
+          gh run download 48242444433 -n Mozc64_x64-v1.0.4.0-verified --dir package
           if ($LASTEXITCODE -ne 0) { throw 'Verified MSI artifact unavailable' }
           $msi = (Resolve-Path 'package/Mozc64_x64-v1.0.4.0.msi').Path
           $expected = (Get-Content 'package/Mozc64_x64-v1.0.4.0.msi.sha256' -Raw).Trim().Split(' ')[0]
