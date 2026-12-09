@@ -2375,8 +2375,37 @@ bool Session::Convert(commands::Command* command) {
   preferences.request_context_ai =
       command->input().key().has_special_key() &&
       command->input().key().special_key() == commands::KeyEvent::SPACE;
+  // Keep the ordinary client context captured at the start of composition.
+  // Windows only probes the AI-specific context on the actual Space key,
+  // so using that old snapshot unchanged would drop both the prefix and the
+  // permission to use IME-owned composition.
+  std::optional<commands::Context> space_context;
+  if (preferences.request_context_ai) {
+    space_context = context_->client_context();
+    space_context->clear_mozc_date_context_ai_text();
+    space_context->clear_mozc_date_context_ai_composition_allowed();
+    const commands::Context& current = command->input().context();
+    if (current.has_mozc_date_context_ai_text()) {
+      space_context->set_mozc_date_context_ai_text(
+          current.mozc_date_context_ai_text());
+    }
+    if (current.has_mozc_date_context_ai_composition_allowed()) {
+      space_context->set_mozc_date_context_ai_composition_allowed(
+          current.mozc_date_context_ai_composition_allowed());
+    }
+    // Never relax protections observed at either point in the composition.
+    if (current.has_input_field_type() &&
+        current.input_field_type() != commands::Context::NORMAL) {
+      space_context->set_input_field_type(current.input_field_type());
+    }
+    if (current.suppress_suggestion()) {
+      space_context->set_suppress_suggestion(true);
+    }
+  }
   if (!context_->mutable_converter()->Convert(
-          context_->composer(), context_->client_context(), preferences)) {
+          context_->composer(),
+          space_context ? *space_context : context_->client_context(),
+          preferences)) {
     LOG(ERROR) << "Conversion failed for some reasons.";
     OutputComposition(command);
     return true;

@@ -1011,6 +1011,63 @@ TEST_F(SessionTest, SwitchCompositionModeWithCandidateList) {
   }
 }
 
+TEST_F(SessionTest, ExplicitSpaceUsesOnlyCurrentContextAiFields) {
+  for (const int scenario : {0, 1, 2, 3}) {
+    SCOPED_TRACE(scenario);
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
+    Session session(engine);
+    InitSessionToPrecomposition(&session);
+    commands::Command command;
+
+    commands::Context cached;
+    cached.set_preceding_text("ordinary cached context");
+    if (scenario >= 2) {
+      cached.set_mozc_date_context_ai_text("stale");
+      cached.set_mozc_date_context_ai_composition_allowed(true);
+    }
+    InsertCharacterCharsWithContext("aiueo", cached, &session, &command);
+    const ConversionRequest request = CreateConversionRequest(session);
+    Segments segments;
+    SetAiueo(&segments);
+    FillT13Ns(request, &segments);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce([&](const ConversionRequest& received, Segments* out) {
+          const commands::Context& snapshot = received.context();
+          EXPECT_EQ(snapshot.preceding_text(), "ordinary cached context");
+          EXPECT_EQ(snapshot.has_mozc_date_context_ai_text(), scenario == 0);
+          if (scenario == 0) {
+            EXPECT_EQ(snapshot.mozc_date_context_ai_text(), "current prefix");
+          }
+          EXPECT_EQ(snapshot.has_mozc_date_context_ai_composition_allowed(),
+                    scenario != 3);
+          EXPECT_EQ(snapshot.mozc_date_context_ai_composition_allowed(),
+                    scenario <= 1);
+          EXPECT_EQ(snapshot.input_field_type(),
+                    scenario == 2 ? commands::Context::PASSWORD
+                                  : commands::Context::NORMAL);
+          EXPECT_EQ(snapshot.suppress_suggestion(), scenario == 2);
+          *out = segments;
+          return true;
+        });
+    ASSERT_TRUE(SetSendKeyCommand("Space", &command));
+    if (scenario != 3) {
+      commands::Context* current = command.mutable_input()->mutable_context();
+      current->set_preceding_text("must not overwrite ordinary context");
+      current->set_mozc_date_context_ai_composition_allowed(scenario <= 1);
+      if (scenario == 0) {
+        current->set_mozc_date_context_ai_text("current prefix");
+      }
+      if (scenario == 2) {
+        current->set_input_field_type(commands::Context::PASSWORD);
+        current->set_suppress_suggestion(true);
+      }
+    }
+    ASSERT_TRUE(session.SendKey(&command));
+  }
+}
+
 TEST_F(SessionTest, RevertComposition) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
