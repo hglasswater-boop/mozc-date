@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -158,6 +159,63 @@ TEST(EnglishWordDictionaryRewriterTest, KeepsExactWordBeforeLongerMatches) {
     EXPECT_NE(FindCandidate(*segment, longer), nullptr);
     EXPECT_FALSE(rewriter.Rewrite(request, &segments));
   }
+}
+
+TEST(EnglishWordDictionaryRewriterTest,
+     RanksPluralAfterOtherExtensionsWithoutRemovingIt) {
+  EnglishWordDictionaryRewriter rewriter;
+  for (const auto& [word, plural, other] : {
+           std::tuple{"bird", "birds", "birdie"},
+           std::tuple{"match", "matches", "matched"}}) {
+    SCOPED_TRACE(word);
+    Segments segments;
+    Segment* segment = AddInputSegment(word, &segments);
+    const ConversionRequest request =
+        BuildRequest(word, RequestType::SUGGESTION);
+    ASSERT_TRUE(rewriter.Rewrite(request, &segments));
+    const size_t size = segment->candidates_size();
+    size_t plural_position = size;
+    size_t other_position = size;
+    for (size_t i = 0; i < size; ++i) {
+      if (segment->candidate(i).value == plural) {
+        plural_position = i;
+      }
+      if (segment->candidate(i).value == other) {
+        other_position = i;
+      }
+    }
+    EXPECT_EQ(segment->candidate(0).value, word);
+    EXPECT_LT(plural_position, size);
+    EXPECT_LT(other_position, plural_position);
+    EXPECT_LE(size, 9);
+    EXPECT_FALSE(rewriter.Rewrite(request, &segments));
+  }
+}
+
+TEST(EnglishWordDictionaryRewriterTest, PromotesFullyTypedPlural) {
+  EnglishWordDictionaryRewriter rewriter;
+  Segments segments;
+  Segment* segment = AddInputSegment("birds", &segments);
+  segment->set_key("bird");
+  ASSERT_TRUE(rewriter.Rewrite(BuildRequest("bird", RequestType::PREDICTION),
+                               &segments));
+  EXPECT_EQ(segment->candidate(0).value, "bird");
+  EXPECT_NE(FindCandidate(*segment, "birds"), nullptr);
+
+  Segments fully_typed;
+  Segment* full = AddInputSegment("birds", &fully_typed);
+  rewriter.Rewrite(BuildRequest("birds", RequestType::PREDICTION), &fully_typed);
+  EXPECT_EQ(full->candidate(0).value, "birds");
+}
+
+TEST(EnglishWordDictionaryRewriterTest, DoesNotTreatNewsAsPluralOfNew) {
+  EnglishWordDictionaryRewriter rewriter;
+  Segments segments;
+  Segment* segment = AddInputSegment("new", &segments);
+  ASSERT_TRUE(rewriter.Rewrite(BuildRequest("new", RequestType::SUGGESTION),
+                               &segments));
+  ASSERT_GE(segment->candidates_size(), 2);
+  EXPECT_EQ(segment->candidate(1).value, "news");
 }
 
 TEST(EnglishWordDictionaryRewriterTest, DoesNotDuplicateExactWord) {

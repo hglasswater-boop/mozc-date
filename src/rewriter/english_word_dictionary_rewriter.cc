@@ -66,6 +66,11 @@ struct EnglishWordData {
 // Generated from ESDB/SCOWL. The generated words are ASCII lower-case and
 // sorted lexicographically so prefix lookup can use lower_bound.
 #include "rewriter/english_word_dictionary_data.inc"
+#include "rewriter/english_plural_completion_data.inc"
+
+static_assert(std::size(kEnglishWordDictionary) == kPluralCompletionEntryCount);
+static_assert(std::size(kPluralCompletionFlags) ==
+              (kPluralCompletionEntryCount + 31) / 32);
 
 struct ManualWordEntry {
   absl::string_view key;
@@ -115,6 +120,7 @@ struct RankedWord {
   absl::string_view value;
   uint8_t tier;
   int distance;
+  bool is_plural_completion = false;
 };
 
 bool IsAsciiWordInput(absl::string_view input) {
@@ -240,6 +246,16 @@ bool ShouldIncludePrefixWord(absl::string_view prefix, absl::string_view word) {
   return true;
 }
 
+bool IsPluralCompletion(absl::string_view prefix, absl::string_view word,
+                        size_t dictionary_index) {
+  const absl::string_view suffix = word.substr(prefix.size());
+  const uint64_t flags =
+      kPluralCompletionFlags[dictionary_index / 32] >>
+      ((dictionary_index % 32) * 2);
+  return (suffix == "s" && (flags & 1) != 0) ||
+         (suffix == "es" && (flags & 2) != 0);
+}
+
 void AddRankedPrefixWords(absl::string_view prefix,
                           std::vector<RankedWord>* result) {
   for (const ManualWordEntry& entry : kManualWords) {
@@ -264,7 +280,9 @@ void AddRankedPrefixWords(absl::string_view prefix,
     if (!ShouldIncludePrefixWord(prefix, word)) {
       continue;
     }
-    result->push_back({word, CanonicalValue(word), it->tier, 0});
+    result->push_back(
+        {word, CanonicalValue(word), it->tier, 0,
+         IsPluralCompletion(prefix, word, static_cast<size_t>(it - begin))});
   }
 }
 
@@ -387,6 +405,9 @@ bool AddPrefixCandidates(absl::string_view raw_input,
               if (lhs_exact != rhs_exact) {
                 return lhs_exact;
               }
+              if (lhs.is_plural_completion != rhs.is_plural_completion) {
+                return !lhs.is_plural_completion;
+              }
               if (lhs.tier != rhs.tier) {
                 return lhs.tier < rhs.tier;
               }
@@ -398,7 +419,20 @@ bool AddPrefixCandidates(absl::string_view raw_input,
               return lhs.key < rhs.key;
             });
 
+  const auto first_plural = std::find_if(
+      matches.begin(), matches.end(),
+      [](const RankedWord& word) { return word.is_plural_completion; });
+  const bool has_plural = first_plural != matches.end();
   size_t insert_position = std::min<size_t>(1, segment->candidates_size());
+  // Preserve the converter's first candidate, unless it is the specific
+  // plural that should move down. Do not move a Japanese leading candidate.
+  if (insert_position != 0 &&
+      std::any_of(first_plural, matches.end(), [&](const RankedWord& word) {
+        return segment->candidate(0).value ==
+               ApplyInputCase(raw_input, word.value);
+      })) {
+    insert_position = 0;
+  }
   std::vector<std::string> selected_values;
   bool modified = false;
   for (const RankedWord& word : matches) {
@@ -409,6 +443,12 @@ bool AddPrefixCandidates(absl::string_view raw_input,
     }
     if (selected_values.size() >= kMaxPrefixCandidates) {
       break;
+    }
+    // Keep one slot at the bottom for a true plural instead of hiding it
+    // entirely when there are many other completions.
+    if (has_plural && !word.is_plural_completion &&
+        selected_values.size() == kMaxPrefixCandidates - 1) {
+      continue;
     }
     selected_values.push_back(value);
 
