@@ -158,6 +158,7 @@ bool EngineConverter::Convert(const composer::Composer& composer,
   ConversionRequest::Options options;
   context_ai_diagnostic_ = ContextAiDiagnostic::kNone;
   context_ai_composition_only_ = false;
+  context_ai_editor_prefix_ = false;
   options.enable_user_history_for_conversion = preferences.use_history;
   SetRequestType(ConversionRequest::CONVERSION, options);
   const ConversionRequest conversion_request =
@@ -201,6 +202,7 @@ bool EngineConverter::Convert(const composer::Composer& composer,
       // The absent proto string is empty. BuildContextAiConversion can use
       // earlier active segments without touching other editor text.
       context_ai_composition_only_ = left.empty();
+      context_ai_editor_prefix_ = !left.empty();
       const ContextAiResult result = RankContextWithDeadline(
           std::move(input->left), std::move(input->reading),
           std::move(input->words),
@@ -1381,6 +1383,7 @@ void EngineConverter::ResetResult() { result_.Clear(); }
 void EngineConverter::ResetState() {
   context_ai_diagnostic_ = ContextAiDiagnostic::kNone;
   context_ai_composition_only_ = false;
+  context_ai_editor_prefix_ = false;
   state_ = COMPOSITION;
   segment_index_ = 0;
   previous_suggestions_.clear();
@@ -1776,9 +1779,13 @@ void EngineConverter::FillCandidateWindow(
       case ContextAiDiagnostic::kReranked: label = "AI: 第1候補を変更"; break;
     }
     if (label) {
-      candidate_window->mutable_footer()->set_label(
-          context_ai_composition_only_ ? std::string(label) + "（入力中のみ）"
-                                       : std::string(label));
+      std::string display_label(label);
+      if (context_ai_composition_only_) {
+        display_label += "（入力中のみ）";
+      } else if (context_ai_editor_prefix_) {
+        display_label += "（確定文あり）";
+      }
+      candidate_window->mutable_footer()->set_label(std::move(display_label));
     }
   }
 
