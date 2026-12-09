@@ -644,6 +644,8 @@ TEST_F(DateRewriterTest, AtokStyleSeparatedDateAndCustomFormat) {
                   ValueAndDescAre("9月8日", "日付"),
                   ValueAndDescAre("09/08", "日付"),
                   ValueAndDescAre("2026/09/08", "日付"),
+                  ValueAndDescAre("2027/09/08", "来年の日付"),
+                  ValueAndDescAre("2025/09/08", "去年の日付"),
                   ValueAndDescAre("2026-09-08", "日付"),
                   ValueAndDescAre("2026年9月8日", "日付"),
                   ValueAndDescAre("2026/09/08(火)", "日付"),
@@ -707,6 +709,71 @@ TEST_F(DateRewriterTest, AtokStyleSeparatedDateAndCustomFormat) {
   EXPECT_EQ(segments.segment(0).candidate(0).value, "9/8");
   EXPECT_EQ(segments.segment(0).candidate(1).value, "2026.09.08");
   Clock::SetClockForUnitTest(nullptr);
+}
+
+TEST_F(DateRewriterTest, YearlessDateShowsThisNextAndLastYear) {
+  ClockMock mock_clock(ParseTimeOrDie("2026-12-09T12:00:00Z"));
+  Clock::SetClockForUnitTest(&mock_clock);
+
+  DateRewriter rewriter;
+  Segments segments;
+  const ConversionRequest request;
+  for (absl::string_view input : {"1/4", "１／４", "1-4", "1.4"}) {
+    SCOPED_TRACE(input);
+    InitSegment(input, input, &segments);
+    EXPECT_TRUE(rewriter.Rewrite(request, &segments));
+    const Segment& segment = segments.segment(0);
+    EXPECT_GE(segment.candidates_size(), 6);
+    if (segment.candidates_size() < 6) continue;
+    EXPECT_EQ(segment.candidate(0).value, input);
+    EXPECT_EQ(segment.candidate(3).value, "2026/01/04");
+    EXPECT_EQ(segment.candidate(4).value, "2027/01/04");
+    EXPECT_EQ(segment.candidate(4).description, "来年の日付");
+    EXPECT_EQ(segment.candidate(5).value, "2025/01/04");
+    EXPECT_EQ(segment.candidate(5).description, "去年の日付");
+  }
+
+  for (absl::string_view input : {"2027/1/4", "20270104"}) {
+    InitSegment(input, input, &segments);
+    EXPECT_TRUE(rewriter.Rewrite(request, &segments));
+    EXPECT_TRUE(HasCandidate(segments.segment(0), "2027/01/04"));
+    EXPECT_FALSE(HasCandidate(segments.segment(0), "2026/01/04"));
+    EXPECT_FALSE(HasCandidate(segments.segment(0), "2028/01/04"));
+  }
+  Clock::SetClockForUnitTest(nullptr);
+}
+
+TEST_F(DateRewriterTest, YearlessLeapDaySkipsInvalidYears) {
+  struct Example {
+    const char* time;
+    bool valid;
+  };
+  const Example examples[] = {
+      {"2026-03-01T12:00:00Z", false},
+      {"2027-03-01T12:00:00Z", true},
+      {"2028-03-01T12:00:00Z", true},
+      {"2029-03-01T12:00:00Z", true},
+  };
+  DateRewriter rewriter;
+  for (const Example& example : examples) {
+    SCOPED_TRACE(example.time);
+    ClockMock mock_clock(ParseTimeOrDie(example.time));
+    Clock::SetClockForUnitTest(&mock_clock);
+    const ConversionRequest request;
+    Segments segments;
+    AppendSegment("2", "2", &segments);
+    AppendSegment("/", "/", &segments);
+    AppendSegment("29", "29", &segments);
+    EXPECT_EQ(rewriter.CheckResizeSegmentsRequest(request, segments).has_value(),
+              example.valid);
+    InitSegment("2/29", "2/29", &segments);
+    EXPECT_EQ(rewriter.Rewrite(request, &segments), example.valid);
+    const Segment& segment = segments.segment(0);
+    EXPECT_EQ(HasCandidate(segment, "2028/02/29"), example.valid);
+    EXPECT_FALSE(HasCandidate(segment, "2027/02/29"));
+    EXPECT_FALSE(HasCandidate(segment, "2029/02/29"));
+    Clock::SetClockForUnitTest(nullptr);
+  }
 }
 
 TEST_F(DateRewriterTest, AtokStyleMultipleCustomFormatsPreserveOrder) {
