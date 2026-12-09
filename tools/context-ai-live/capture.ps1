@@ -78,6 +78,10 @@ foreach ($case in $cases) {
     Press-Key 0x20
     Start-Sleep -Milliseconds 700
     Assert-Target $case.Target
+    Save-Evidence "$name-first-space"
+    Press-Key 0x20
+    Start-Sleep -Milliseconds 600
+    Assert-Target $case.Target
     Save-Evidence $name
     $results += [pscustomobject]@{Case=$name; Status='screenshot captured; manual footer review required'}
   } catch {
