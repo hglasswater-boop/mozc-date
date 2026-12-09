@@ -47,6 +47,7 @@ struct TipSurroundingTextInfo {
   // Separate from the string so an eligible empty prefix is distinguishable.
   bool has_context_ai_preceding_text = false;
   std::wstring context_ai_preceding_text;
+  bool context_ai_protected = false;
   std::wstring selected_text;
   std::wstring following_text;
   bool has_preceding_text = false;

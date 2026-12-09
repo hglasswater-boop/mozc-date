@@ -403,6 +403,7 @@ class EngineConverter : public EngineConverterInterface {
 
   EngineConverterInterface::State state_;
   ContextAiDiagnostic context_ai_diagnostic_ = ContextAiDiagnostic::kNone;
+  bool context_ai_composition_only_ = false;
 
   // Remembers request type to manage state.
   // TODO(team): Check whether we can switch behaviors using state_

@@ -59,6 +59,20 @@ namespace {
 constexpr int kMaxSurroundingLength = 20;
 constexpr int kMaxCharacterLength = 1024 * 1024;
 
+bool IsProtectedContextAiScope(InputScope scope) {
+  switch (scope) {
+    case IS_PASSWORD:
+    case IS_PRIVATE:
+    case IS_NUMERIC_PASSWORD:
+    case IS_NUMERIC_PIN:
+    case IS_ALPHANUMERIC_PIN:
+    case IS_ALPHANUMERIC_PIN_SET:
+      return true;
+    default:
+      return false;
+  }
+}
+
 class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
  public:
   SurroudingTextUpdater(wil::com_ptr_nothrow<ITfContext> context,
@@ -102,14 +116,17 @@ class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
 
     const TF_HALTCOND halt_cond = {nullptr, TF_ANCHOR_START, TF_HF_OBJECT};
 
-    if (include_context_ai_ && !move_anchor_ && result_.in_composition) {
+    if (include_context_ai_ && !move_anchor_) {
       std::vector<InputScope> scopes;
       bool eligible = SUCCEEDED(TipRangeUtil::GetInputScopes(
           selected_range.get(), edit_cookie, &scopes));
       for (const auto scope : scopes) {
+        if (IsProtectedContextAiScope(scope)) {
+          result_.context_ai_protected = true;
+        }
         if (scope != IS_DEFAULT && scope != IS_HIRAGANA) eligible = false;
       }
-      if (eligible) {
+      if (eligible && !result_.context_ai_protected && result_.in_composition) {
         auto composition =
             TipCompositionUtil::GetCompositionView(context_.get(), edit_cookie);
         wil::com_ptr_nothrow<ITfRange> prefix;

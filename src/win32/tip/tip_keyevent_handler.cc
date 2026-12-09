@@ -281,7 +281,16 @@ void FillMozcContextForOnKey(TipTextService* text_service, ITfContext* context,
                              Context* mozc_context, bool include_context_ai) {
   FillMozcContextCommon(text_service, context, mozc_context);
   TipSurroundingTextInfo info;
-  if (!TipSurroundingText::Get(text_service, context, &info, include_context_ai)) {
+  const bool captured =
+      TipSurroundingText::Get(text_service, context, &info, include_context_ai);
+  if (include_context_ai) {
+    // If Windows doesn't expose editor context, the engine may still use its
+    // own active composition. Never copy general surrounding text for that
+    // fallback, and honor a protected scope whenever Windows reports one.
+    mozc_context->set_mozc_date_context_ai_composition_allowed(
+        !info.context_ai_protected);
+  }
+  if (!captured) {
     return;
   }
   if (info.has_preceding_text) {

@@ -157,6 +157,7 @@ bool EngineConverter::Convert(const composer::Composer& composer,
   DCHECK(config_);
   ConversionRequest::Options options;
   context_ai_diagnostic_ = ContextAiDiagnostic::kNone;
+  context_ai_composition_only_ = false;
   options.enable_user_history_for_conversion = preferences.use_history;
   SetRequestType(ConversionRequest::CONVERSION, options);
   const ConversionRequest conversion_request =
@@ -182,11 +183,14 @@ bool EngineConverter::Convert(const composer::Composer& composer,
   } else if (show_context_ai_status &&
              (conversion_request.incognito_mode() ||
               context.suppress_suggestion() ||
+              (context.has_mozc_date_context_ai_composition_allowed() &&
+               !context.mozc_date_context_ai_composition_allowed()) ||
               (context.has_input_field_type() &&
                context.input_field_type() != commands::Context::NORMAL))) {
     context_ai_diagnostic_ = ContextAiDiagnostic::kProtected;
   } else if (show_context_ai_status &&
-             !context.has_mozc_date_context_ai_text()) {
+             !context.has_mozc_date_context_ai_text() &&
+             !context.mozc_date_context_ai_composition_allowed()) {
     context_ai_diagnostic_ = ContextAiDiagnostic::kNoContext;
   } else if (show_context_ai_status) {
     const auto& left = context.mozc_date_context_ai_text();
@@ -194,6 +198,9 @@ bool EngineConverter::Convert(const composer::Composer& composer,
       context_ai_diagnostic_ = ContextAiDiagnostic::kNoContext;
     } else if (auto input = BuildContextAiConversion(
                    segments_, left, kContextAiLiveCandidateLimit)) {
+      // The absent proto string is empty. BuildContextAiConversion can use
+      // earlier active segments without touching other editor text.
+      context_ai_composition_only_ = left.empty();
       const ContextAiResult result = RankContextWithDeadline(
           std::move(input->left), std::move(input->reading),
           std::move(input->words),
@@ -1373,6 +1380,7 @@ void EngineConverter::ResetResult() { result_.Clear(); }
 
 void EngineConverter::ResetState() {
   context_ai_diagnostic_ = ContextAiDiagnostic::kNone;
+  context_ai_composition_only_ = false;
   state_ = COMPOSITION;
   segment_index_ = 0;
   previous_suggestions_.clear();
@@ -1768,7 +1776,9 @@ void EngineConverter::FillCandidateWindow(
       case ContextAiDiagnostic::kReranked: label = "AI: 第1候補を変更"; break;
     }
     if (label) {
-      candidate_window->mutable_footer()->set_label(label);
+      candidate_window->mutable_footer()->set_label(
+          context_ai_composition_only_ ? std::string(label) + "（入力中のみ）"
+                                       : std::string(label));
     }
   }
 

@@ -521,6 +521,53 @@ TEST_F(EngineConverterTest, ExplicitAiConversionShowsWhatActuallyRan) {
     }
   }
 }
+
+TEST_F(EngineConverterTest, ContextAiUsesCompositionWhenHostTextIsUnavailable) {
+  struct Example {
+    bool allow_composition;
+    bool supplies_editor_text;
+    bool suppress_suggestions;
+    bool password;
+    const char* label_part;
+  };
+  const Example examples[] = {
+      {true, false, false, false, "入力中のみ"},
+      {false, true, false, false, "保護対象"},
+      {true, false, true, false, "保護対象"},
+      {true, false, false, true, "保護対象"},
+  };
+  composer_->InsertCharacterPreedit("かまぼこのいんぼう");
+  for (const auto& example : examples) {
+    auto config = std::make_shared<Config>(*config_);
+    config->set_use_mozc_date_context_model(true);
+    config->set_wait_for_mozc_date_context_model(true);
+    auto mock_converter = std::make_shared<MockConverter>();
+    EngineConverter converter(mock_converter, request_, config);
+    Segments segments;
+    SetKamaboko(&segments);
+    FillT13Ns(&segments, composer_.get());
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    Context context;
+    context.set_mozc_date_context_ai_composition_allowed(
+        example.allow_composition);
+    context.set_suppress_suggestion(example.suppress_suggestions);
+    if (example.password) {
+      context.set_input_field_type(Context::PASSWORD);
+    }
+    if (example.supplies_editor_text) {
+      context.set_mozc_date_context_ai_text("使ってはいけない文脈");
+    }
+    auto preferences = converter.conversion_preferences();
+    preferences.request_context_ai = true;
+    ASSERT_TRUE(converter.Convert(*composer_, context, preferences));
+    commands::Output output;
+    converter.FillOutput(*composer_, &output);
+    ASSERT_TRUE(output.has_candidate_window());
+    EXPECT_NE(output.candidate_window().footer().label().find(example.label_part),
+              std::string::npos);
+  }
+}
 #endif  // _WIN32
 
 TEST_F(EngineConverterTest, ConvertWithSpellingCorrection) {
