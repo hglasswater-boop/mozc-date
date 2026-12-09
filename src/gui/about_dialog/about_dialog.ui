@@ -187,10 +187,11 @@
      <x>10</x>
      <y>120</y>
      <width>471</width>
-     <height>66</height>
+     <height>70</height>
     </rect>
    </property>
    <layout class="QGridLayout" name="updateLayout">
+    <property name="verticalSpacing"><number>2</number></property>
     <property name="leftMargin">
      <number>0</number>
     </property>
@@ -237,6 +238,16 @@
       </property>
       <property name="alignment">
        <set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignTrailing|Qt::AlignmentFlag::AlignVCenter</set>
+      </property>
+     </widget>
+    </item>
+    <item row="2" column="0" colspan="3">
+     <widget class="QCheckBox" name="noProxyCheckBox">
+      <property name="text">
+       <string>更新時にプロキシを使わない</string>
+      </property>
+      <property name="toolTip">
+       <string>mozc-date の更新確認とダウンロードだけに適用されます。</string>
       </property>
      </widget>
     </item>

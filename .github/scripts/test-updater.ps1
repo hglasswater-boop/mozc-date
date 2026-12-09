@@ -15,6 +15,10 @@ $env:LOCALAPPDATA = $global:UpdaterFixture.stateDirectory
 $global:LASTEXITCODE = 0
 function Invoke-RestMethod {
   param($Uri, $Headers)
+  if ($global:UpdaterFixture.noProxy) { throw 'Direct mode used the system REST client' }
+  New-FixtureRelease
+}
+function New-FixtureRelease {
   $assets = @()
   foreach ($name in $global:UpdaterFixture.assets) {
     $assets += [pscustomobject]@{ name = $name; browser_download_url = "fixture:$name" }
@@ -26,6 +30,10 @@ function Invoke-RestMethod {
 }
 function Invoke-WebRequest {
   param([switch]$UseBasicParsing, [string]$Uri, $Headers, [string]$OutFile)
+  if ($global:UpdaterFixture.noProxy) { throw 'Direct mode used the system download client' }
+  Write-FixtureDownload $Uri $OutFile
+}
+function Write-FixtureDownload([string]$Uri, [string]$OutFile) {
   $name = Split-Path -Leaf $OutFile
   if ($Uri -cne "fixture:$name" -or $name -cnotin $global:UpdaterFixture.assets) {
     throw "Unexpected network request: $Uri"
@@ -41,6 +49,33 @@ function Invoke-WebRequest {
   }
   else { throw "Unexpected asset: $name" }
 }
+function Get-Command {
+  param($Name, $CommandType, $ErrorAction)
+  if (-not $global:UpdaterFixture.noProxy -or
+      $Name -ne (Join-Path $env:WINDIR 'System32\curl.exe') -or
+      $CommandType -ne 'Application') {
+    throw "Unexpected command lookup: $Name"
+  }
+  return [pscustomobject]@{ Path = 'Invoke-FixtureCurl' }
+}
+function Invoke-FixtureCurl {
+  $options = @($args)
+  if ($options.Count -lt 8 -or
+      ($options[0..6] -join ' ') -ne '--disable --noproxy * --proto =https --proto-redir =https') {
+    throw 'Direct request did not disable proxy and require HTTPS'
+  }
+  $outIndex = [Array]::IndexOf($options, '--output')
+  if ($outIndex -lt 0 -or $options[-2] -ne '--') { throw 'Malformed direct request' }
+  $uri = $options[-1]
+  $outputPath = $options[$outIndex + 1]
+  Add-Content -LiteralPath $global:UpdaterFixture.directRequests -Encoding ASCII -Value $uri
+  if ($uri -eq 'https://api.github.com/repos/hglasswater-boop/mozc-date/releases/latest') {
+    New-FixtureRelease | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $outputPath -Encoding UTF8
+  } else {
+    Write-FixtureDownload $uri $outputPath
+  }
+  $global:LASTEXITCODE = 0
+}
 function Start-Process {
   param([string]$FilePath, [string[]]$ArgumentList, [string]$Verb,
         [switch]$Wait, [switch]$PassThru)
@@ -53,6 +88,7 @@ function Start-Process {
 }
 $parameters = @{}
 if ($global:UpdaterFixture.check) { $parameters.Check = $true }
+if ($global:UpdaterFixture.noProxy) { $parameters.NoProxy = $true }
 if ($global:UpdaterFixture.currentVersion) { $parameters.CurrentVersion = $global:UpdaterFixture.currentVersion }
 & $UpdaterPath @parameters
 exit $LASTEXITCODE
@@ -66,7 +102,7 @@ function Assert-Equal($Actual, $Expected, [string]$Message) {
 function Invoke-UpdaterCase(
     [string]$Name, [string]$Tag, [string]$Current = '', [bool]$Check = $false,
     [string[]]$Assets = @('Mozc64_x64.msi', 'Mozc64_x64.msi.sha256'),
-    [bool]$CorruptHash = $false) {
+    [bool]$CorruptHash = $false, [bool]$NoProxy = $false) {
   $caseDirectory = Join-Path $testRoot $Name
   $null = New-Item -ItemType Directory -Path $caseDirectory
   $payload = Join-Path $caseDirectory 'fake.msi'
@@ -80,6 +116,8 @@ function Invoke-UpdaterCase(
     payload = $payload
     assets = $Assets
     corruptHash = $CorruptHash
+    noProxy = $NoProxy
+    directRequests = Join-Path $caseDirectory 'direct-requests.txt'
     downloads = Join-Path $caseDirectory 'downloads.txt'
     invocation = Join-Path $caseDirectory 'installer-arguments.json'
   }
@@ -166,7 +204,19 @@ try {
     if ($result.Code -eq 0) { throw "$($case.Name) update did not fail" }
     Assert-Equal $result.InvokedInstaller $false "$($case.Name) must not invoke installer"
   }
-  Write-Output 'Updater version and installer asset selection checks passed (33 cases, Windows PowerShell).'
+  $directCheck = Invoke-UpdaterCase -Name 'direct-check' -Tag 'v1.0.5.0' -Check $true -NoProxy $true
+  Assert-Equal $directCheck.Code 0 $directCheck.Output
+  Assert-Equal ($directCheck.Output | ConvertFrom-Json).product_version '1.0.5.0' 'Direct check version'
+  Assert-Equal @(Get-Content -LiteralPath $directCheck.Fixture.directRequests).Count 1 'Direct check requests'
+  Assert-Equal $directCheck.InvokedInstaller $false 'Direct check read-only'
+  $directUpdate = Invoke-UpdaterCase -Name 'direct-update' -Tag 'v1.0.5.0' -Current '1.0.4.0' -NoProxy $true -Assets $versioned
+  Assert-Equal $directUpdate.Code 0 $directUpdate.Output
+  Assert-Equal @(Get-Content -LiteralPath $directUpdate.Fixture.directRequests).Count 3 'Direct update requests'
+  Assert-Equal $directUpdate.InvokedInstaller $true 'Direct update installer'
+  $badDirect = Invoke-UpdaterCase -Name 'direct-checksum-rejection' -Tag 'v1.0.5.0' -Current '1.0.4.0' -NoProxy $true -Assets $versioned -CorruptHash $true
+  if ($badDirect.Code -eq 0) { throw 'Direct update accepted an invalid MSI checksum' }
+  Assert-Equal $badDirect.InvokedInstaller $false 'Direct update rejects corrupt MSI'
+  Write-Output 'Updater version, installer asset, and explicit direct network route checks passed (36 cases, Windows PowerShell).'
 }
 finally {
   $resolvedRoot = [IO.Path]::GetFullPath($testRoot)
