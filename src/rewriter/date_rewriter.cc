@@ -1554,7 +1554,10 @@ GetSeparatedDateResizeRequest(const ConversionRequest& request,
     const absl::TimeZone tz = Clock::GetTimeZone();
     const uint32_t current_year = static_cast<uint32_t>(
         absl::ToCivilDay(Clock::GetAbslTime(), tz).year());
-    if (!IsValidDate(current_year, parsed->month, parsed->day)) {
+    if (!IsValidDate(current_year, parsed->month, parsed->day) &&
+        !IsValidDate(current_year + 1, parsed->month, parsed->day) &&
+        !(current_year > 1 &&
+          IsValidDate(current_year - 1, parsed->month, parsed->day))) {
       return std::nullopt;
     }
   }
@@ -1586,8 +1589,9 @@ std::optional<ParsedDateExpression> GetSeparatedDateExpression(
   return std::nullopt;
 }
 
-void AppendDateCandidateIfMissing(std::string candidate,
-                                  std::vector<DateCandidate>* results) {
+void AppendDateCandidateIfMissing(
+    std::string candidate, std::vector<DateCandidate>* results,
+    absl::string_view description = kDateDescription) {
   if (candidate.empty()) {
     return;
   }
@@ -1596,7 +1600,21 @@ void AppendDateCandidateIfMissing(std::string candidate,
         return item.candidate == candidate;
       });
   if (!exists) {
-    results->emplace_back(std::move(candidate), kDateDescription);
+    results->emplace_back(std::move(candidate), description);
+  }
+}
+
+void AppendAdjacentYearDates(uint32_t year, uint32_t month, uint32_t day,
+                             std::vector<DateCandidate>* results) {
+  if (IsValidDate(year + 1, month, day)) {
+    AppendDateCandidateIfMissing(
+        absl::StrFormat("%d/%02d/%02d", year + 1, month, day), results,
+        "来年の日付");
+  }
+  if (year > 1 && IsValidDate(year - 1, month, day)) {
+    AppendDateCandidateIfMissing(
+        absl::StrFormat("%d/%02d/%02d", year - 1, month, day), results,
+        "去年の日付");
   }
 }
 
@@ -1619,6 +1637,10 @@ bool AppendFullDateCandidates(
                                  results);
     AppendDateCandidateIfMissing(absl::StrFormat("%02d/%02d", month, day),
                                  results);
+    // Keep the three year alternatives together, before date style variants.
+    AppendDateCandidateIfMissing(
+        absl::StrFormat("%d/%02d/%02d", year, month, day), results);
+    AppendAdjacentYearDates(year, month, day, results);
   }
   for (std::string candidate :
        DateRewriter::ConvertDateWithYear(year, month, day)) {
@@ -1706,7 +1728,9 @@ bool DateRewriter::RewriteConsecutiveDigits(
     if (!AppendFullDateCandidates(parsed.year, parsed.month, parsed.day,
                                   extra_date_formats, !parsed.has_year,
                                   &results)) {
-      return false;
+      if (parsed.has_year) return false;
+      // A yearless 2/29 may only exist in the previous or following year.
+      AppendAdjacentYearDates(parsed.year, parsed.month, parsed.day, &results);
     }
   } else if (number_str = GetNDigits(composer, *segments, 2); number_str) {
     if (!RewriteConsecutiveTwoDigits(number_str.value(), &results)) {
