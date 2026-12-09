@@ -32,6 +32,8 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "absl/strings/string_view.h"
@@ -126,6 +128,112 @@ TEST(EnglishWordDictionaryRewriterTest, CompletesGeneralEnglishWord) {
   const ConversionRequest request = BuildRequest("prope", RequestType::SUGGESTION);
   EXPECT_TRUE(rewriter.Rewrite(request, &segments));
   EXPECT_NE(FindCandidate(*segment, "property"), nullptr);
+}
+
+TEST(EnglishWordDictionaryRewriterTest, KeepsExactWordBeforeLongerMatches) {
+  EnglishWordDictionaryRewriter rewriter;
+  for (const auto& [word, longer] : {
+           std::pair{"bird", "birds"}, std::pair{"Bird", "Birds"},
+           std::pair{"BIRD", "BIRDS"}, std::pair{"cat", "cats"}}) {
+    SCOPED_TRACE(word);
+    composer::Composer composer;
+    InsertASCIISequence(word, &composer);
+    Segments segments;
+    Segment* segment =
+        AddInputSegment(composer.GetStringForPreedit(), &segments);
+    // A shifted first letter can leave the complete word as ASCII preedit.
+    const size_t exact_position = segment->candidate(0).value == word ? 0 : 1;
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_english_word_dictionary(true);
+    const ConversionRequest request = ConversionRequestBuilder()
+        .SetComposer(composer)
+        .SetConfig(config)
+        .SetRequestType(RequestType::SUGGESTION)
+        .Build();
+
+    ASSERT_TRUE(rewriter.Rewrite(request, &segments));
+    EXPECT_EQ(segment->candidate(0).value, composer.GetStringForPreedit());
+    ASSERT_GT(segment->candidates_size(), exact_position);
+    EXPECT_EQ(segment->candidate(exact_position).value, word);
+    EXPECT_FALSE(segment->candidate(exact_position).attributes &
+                 converter::Attribute::SPELLING_CORRECTION);
+    EXPECT_NE(FindCandidate(*segment, longer), nullptr);
+    EXPECT_FALSE(rewriter.Rewrite(request, &segments));
+  }
+}
+
+TEST(EnglishWordDictionaryRewriterTest,
+     RanksPluralAfterOtherExtensionsWithoutRemovingIt) {
+  EnglishWordDictionaryRewriter rewriter;
+  for (const auto& [word, plural, other] : {
+           std::tuple{"bird", "birds", "birdie"},
+           std::tuple{"match", "matches", "matched"}}) {
+    SCOPED_TRACE(word);
+    Segments segments;
+    Segment* segment = AddInputSegment(word, &segments);
+    const ConversionRequest request =
+        BuildRequest(word, RequestType::SUGGESTION);
+    ASSERT_TRUE(rewriter.Rewrite(request, &segments));
+    const size_t size = segment->candidates_size();
+    size_t plural_position = size;
+    size_t other_position = size;
+    for (size_t i = 0; i < size; ++i) {
+      if (segment->candidate(i).value == plural) {
+        plural_position = i;
+      }
+      if (segment->candidate(i).value == other) {
+        other_position = i;
+      }
+    }
+    EXPECT_EQ(segment->candidate(0).value, word);
+    EXPECT_LT(plural_position, size);
+    EXPECT_LT(other_position, plural_position);
+    EXPECT_LE(size, 9);
+    EXPECT_FALSE(rewriter.Rewrite(request, &segments));
+  }
+}
+
+TEST(EnglishWordDictionaryRewriterTest, PromotesFullyTypedPlural) {
+  EnglishWordDictionaryRewriter rewriter;
+  Segments segments;
+  Segment* segment = AddInputSegment("birds", &segments);
+  segment->set_key("bird");
+  ASSERT_TRUE(rewriter.Rewrite(BuildRequest("bird", RequestType::PREDICTION),
+                               &segments));
+  EXPECT_EQ(segment->candidate(0).value, "bird");
+  EXPECT_NE(FindCandidate(*segment, "birds"), nullptr);
+
+  Segments fully_typed;
+  Segment* full = AddInputSegment("birds", &fully_typed);
+  rewriter.Rewrite(BuildRequest("birds", RequestType::PREDICTION), &fully_typed);
+  EXPECT_EQ(full->candidate(0).value, "birds");
+}
+
+TEST(EnglishWordDictionaryRewriterTest, DoesNotTreatNewsAsPluralOfNew) {
+  EnglishWordDictionaryRewriter rewriter;
+  Segments segments;
+  Segment* segment = AddInputSegment("new", &segments);
+  ASSERT_TRUE(rewriter.Rewrite(BuildRequest("new", RequestType::SUGGESTION),
+                               &segments));
+  ASSERT_GE(segment->candidates_size(), 2);
+  EXPECT_EQ(segment->candidate(1).value, "news");
+}
+
+TEST(EnglishWordDictionaryRewriterTest, DoesNotDuplicateExactWord) {
+  EnglishWordDictionaryRewriter rewriter;
+  Segments segments;
+  Segment* segment = AddInputSegment("bird", &segments);
+  const ConversionRequest request =
+      BuildRequest("bird", RequestType::PREDICTION);
+  ASSERT_TRUE(rewriter.Rewrite(request, &segments));
+  int exact_count = 0;
+  for (const converter::Candidate* candidate : segment->candidates()) {
+    exact_count += candidate->value == "bird";
+  }
+  EXPECT_EQ(exact_count, 1);
+  EXPECT_EQ(segment->candidate(0).value, "bird");
+  EXPECT_NE(FindCandidate(*segment, "birds"), nullptr);
 }
 
 TEST(EnglishWordDictionaryRewriterTest, RanksEntirePrefixRange) {
@@ -314,9 +422,12 @@ TEST(EnglishWordDictionaryRewriterTest, KeepsTruncatedRomajiSuggestionsOnFirstPa
 
   ASSERT_TRUE(rewriter.Rewrite(prediction, &segments));
   EXPECT_EQ(segment->candidate(0).value, composer.GetStringForPreedit());
-  EXPECT_EQ(segment->candidate(1).value, "Android");
-  EXPECT_EQ(segment->candidate(2).value, "Androids");
-  EXPECT_EQ(segment->candidate(1).description, "英単語補完");
+  const size_t exact_position = composer.GetStringForPreedit() == "And" ? 0 : 1;
+  ASSERT_GT(segment->candidates_size(), exact_position + 2);
+  EXPECT_EQ(segment->candidate(exact_position).value, "And");
+  EXPECT_EQ(segment->candidate(exact_position + 1).value, "Android");
+  EXPECT_EQ(segment->candidate(exact_position + 2).value, "Androids");
+  EXPECT_EQ(segment->candidate(exact_position + 1).description, "英単語補完");
   EXPECT_LE(segment->candidates_size(), 9);
   EXPECT_FALSE(rewriter.Rewrite(prediction, &segments));
 }
@@ -329,7 +440,8 @@ TEST(EnglishWordDictionaryRewriterTest, PreservesTopCandidateWhenAlreadyCompleti
   ASSERT_TRUE(rewriter.Rewrite(BuildRequest("And", RequestType::PREDICTION),
                                &segments));
   EXPECT_EQ(segment->candidate(0).value, "Android");
-  EXPECT_EQ(segment->candidate(1).value, "Androids");
+  EXPECT_EQ(segment->candidate(1).value, "And");
+  EXPECT_EQ(segment->candidate(2).value, "Androids");
   EXPECT_LE(segment->candidates_size(), 9);
   EXPECT_FALSE(rewriter.Rewrite(BuildRequest("And", RequestType::PREDICTION),
                                 &segments));

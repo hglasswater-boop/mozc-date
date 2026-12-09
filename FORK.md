@@ -29,6 +29,12 @@
 英単語データは ESDB/SCOWL から生成した表を使用します。ライセンスと出典は
 [`src/rewriter/english_word_dictionary_ESDB_LICENSE.txt`](src/rewriter/english_word_dictionary_ESDB_LICENSE.txt)
 に記載しています。
+英単語補完では、入力した単語そのものを優先し、ESDB が元の単語と結び付けている
+`-s` / `-es` の複数形は他の補完の後に表示します。複数形を最後まで入力した場合や
+別の見出し語としても登録されている場合は順位を下げません。
+英単語データを更新したら、同じ ESDB リビジョンで `make scowl.db` を実行し、
+`src/rewriter/gen_english_plural_completion.py SCOWL.DB src/rewriter/english_word_dictionary_data.inc src/rewriter/english_plural_completion_data.inc`
+で補完用データも再生成してください。
 
 Windows x64 版のビルド手順は [`docs/build_mozc_in_windows.md`](docs/build_mozc_in_windows.md)
 を参照してください。GitHub Actions は Windows x64 の日付・英単語テストと
