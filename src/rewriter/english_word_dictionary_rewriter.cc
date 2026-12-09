@@ -233,9 +233,6 @@ bool HasExactWord(absl::string_view key) {
 }
 
 bool ShouldIncludePrefixWord(absl::string_view prefix, absl::string_view word) {
-  if (word == prefix) {
-    return false;
-  }
   if (prefix.find('\'') == absl::string_view::npos &&
       absl::EndsWith(word, "'s")) {
     return false;
@@ -383,6 +380,13 @@ bool AddPrefixCandidates(absl::string_view raw_input,
   AddRankedPrefixWords(lower_input, &matches);
   std::sort(matches.begin(), matches.end(),
             [lower_input](const RankedWord& lhs, const RankedWord& rhs) {
+              // The typed word may only exist as a transliteration candidate.
+              // Keep a dictionary match ahead of its longer completions.
+              const bool lhs_exact = lhs.key == lower_input;
+              const bool rhs_exact = rhs.key == lower_input;
+              if (lhs_exact != rhs_exact) {
+                return lhs_exact;
+              }
               if (lhs.tier != rhs.tier) {
                 return lhs.tier < rhs.tier;
               }
