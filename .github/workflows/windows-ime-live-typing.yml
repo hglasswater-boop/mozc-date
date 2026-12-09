@@ -1,0 +1,75 @@
+name: Windows live IME typing evidence
+on:
+  push:
+    branches: [experiment/windows-ime-live-test-run]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  smoke:
+    if: github.repository == 'hglasswater-boop/mozc-date'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Download exact tested MSI and enable local AI
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 48231391503 -n Mozc64_x64-v1.0.4.0-verified --dir package
+          if ($LASTEXITCODE -ne 0) { throw 'Verified MSI artifact unavailable' }
+          $msi = (Resolve-Path 'package/Mozc64_x64-v1.0.4.0.msi').Path
+          $expected = (Get-Content 'package/Mozc64_x64-v1.0.4.0.msi.sha256' -Raw).Trim().Split(' ')[0]
+          if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash -ne $expected) { throw 'MSI checksum mismatch' }
+          @'
+          import os, re
+          from pathlib import Path
+          def varint(i):
+              out = bytearray()
+              while i > 127:
+                  out.append((i & 127) | 128)
+                  i >>= 7
+              out.append(i)
+              return out
+          source = Path('src/protocol/config.proto').read_text(encoding='utf-8')
+          result = bytearray()
+          for name, value in [('use_mozc_date_context_model', 1), ('wait_for_mozc_date_context_model', 1), ('mozc_date_context_model_timeout_ms', 1000)]:
+              field = int(re.search(r'\b' + name + r'\s*=\s*(\d+)', source)[1])
+              result += varint(field << 3) + varint(value)
+          config = Path(os.environ['LOCALAPPDATA']) / 'Mozc' / 'config1.db'
+          config.parent.mkdir(parents=True, exist_ok=True)
+          config.write_bytes(result)
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Could not set local AI configuration' }
+          $p = Start-Process msiexec.exe -ArgumentList ('/i "{0}" /qn REBOOT=ReallySuppress' -f $msi) -Wait -PassThru
+          if ($p.ExitCode -notin @(0,3010)) { throw "MSI install failed: $($p.ExitCode)" }
+          Write-Host "MSI install exit: $($p.ExitCode); no reboot performed"
+      - name: Prepare the Japanese Mozc input method
+        shell: pwsh
+        run: |
+          $tip = '0411:{10A67BC8-22FA-4A59-90DC-2546652C56BF}{186F700C-71CF-43FE-A00E-AACB1D9E6D3D}'
+          $list = New-WinUserLanguageList ja-JP
+          $list[0].InputMethodTips.Clear()
+          $list[0].InputMethodTips.Add($tip)
+          Set-WinUserLanguageList $list -Force
+          Set-WinDefaultInputMethodOverride -InputTip $tip
+          Start-Process "$env:WINDIR\System32\ctfmon.exe"
+          $vswhere = Join-Path "${env:ProgramFiles(x86)}" 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC tools not found' }
+          & cmd /d /c ('call "' + (Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat') + '" && cl /nologo /EHsc /W3 /Fe:activate-mozc.exe tools/context-ai-live/activate-mozc.cc /link ole32.lib uuid.lib msctf.lib')
+          if ($LASTEXITCODE -ne 0) { throw 'TSF profile probe compilation failed' }
+      - name: Type into Notepad and a local browser form
+        shell: pwsh
+        run: ./tools/context-ai-live/capture.ps1
+      - name: Upload synthetic typing evidence for review
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ime-live-evidence
+          path: ime-evidence/
+          if-no-files-found: ignore
+          retention-days: 3
