@@ -141,7 +141,8 @@ TEST(EnglishWordDictionaryRewriterTest, KeepsExactWordBeforeLongerMatches) {
     Segments segments;
     Segment* segment =
         AddInputSegment(composer.GetStringForPreedit(), &segments);
-    ASSERT_NE(segment->candidate(0).value, word);
+    // A shifted first letter can leave the complete word as ASCII preedit.
+    const size_t exact_position = segment->candidate(0).value == word ? 0 : 1;
     config::Config config;
     config::ConfigHandler::GetDefaultConfig(&config);
     config.set_use_english_word_dictionary(true);
@@ -153,8 +154,9 @@ TEST(EnglishWordDictionaryRewriterTest, KeepsExactWordBeforeLongerMatches) {
 
     ASSERT_TRUE(rewriter.Rewrite(request, &segments));
     EXPECT_EQ(segment->candidate(0).value, composer.GetStringForPreedit());
-    EXPECT_EQ(segment->candidate(1).value, word);
-    EXPECT_FALSE(segment->candidate(1).attributes &
+    ASSERT_GT(segment->candidates_size(), exact_position);
+    EXPECT_EQ(segment->candidate(exact_position).value, word);
+    EXPECT_FALSE(segment->candidate(exact_position).attributes &
                  converter::Attribute::SPELLING_CORRECTION);
     EXPECT_NE(FindCandidate(*segment, longer), nullptr);
     EXPECT_FALSE(rewriter.Rewrite(request, &segments));
@@ -420,10 +422,12 @@ TEST(EnglishWordDictionaryRewriterTest, KeepsTruncatedRomajiSuggestionsOnFirstPa
 
   ASSERT_TRUE(rewriter.Rewrite(prediction, &segments));
   EXPECT_EQ(segment->candidate(0).value, composer.GetStringForPreedit());
-  EXPECT_EQ(segment->candidate(1).value, "And");
-  EXPECT_EQ(segment->candidate(2).value, "Android");
-  EXPECT_EQ(segment->candidate(3).value, "Androids");
-  EXPECT_EQ(segment->candidate(2).description, "英単語補完");
+  const size_t exact_position = composer.GetStringForPreedit() == "And" ? 0 : 1;
+  ASSERT_GT(segment->candidates_size(), exact_position + 2);
+  EXPECT_EQ(segment->candidate(exact_position).value, "And");
+  EXPECT_EQ(segment->candidate(exact_position + 1).value, "Android");
+  EXPECT_EQ(segment->candidate(exact_position + 2).value, "Androids");
+  EXPECT_EQ(segment->candidate(exact_position + 1).description, "英単語補完");
   EXPECT_LE(segment->candidates_size(), 9);
   EXPECT_FALSE(rewriter.Rewrite(prediction, &segments));
 }
