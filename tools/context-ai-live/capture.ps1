@@ -83,6 +83,8 @@ foreach ($case in $cases) {
     Start-Sleep -Milliseconds 600
     Assert-Target $case.Target
     Save-Evidence $name
+    Press-Key 0x1B
+    Press-Key 0x1B
     $results += [pscustomobject]@{Case=$name; Status='screenshot captured; manual footer review required'}
   } catch {
     $results += [pscustomobject]@{Case=$name; Status=$_.Exception.Message}
