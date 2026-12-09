@@ -1,0 +1,224 @@
+name: Windows updater direct connection verification
+on:
+  push:
+    branches: [fix/updater-no-proxy]
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-updater-direct-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_x64:
+    if: github.repository == 'hglasswater-boop/mozc-date'
+    runs-on: windows-2025
+    timeout-minutes: 120
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          submodules: false
+          persist-credentials: false
+
+      - name: Check out pinned local inference dependency
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: azooKey/llama.cpp
+          ref: 88b97a47dc7f5892e2d5a6856fbe9cfe237f9e5c
+          path: pinned-llama
+          persist-credentials: false
+
+      - name: Test product version and release validation
+        shell: pwsh
+        run: |
+          python -m unittest discover --start-directory .github/scripts --pattern '*_test.py'
+          if ($LASTEXITCODE -ne 0) { throw 'Release validation tests failed.' }
+          Push-Location src
+          try {
+            python -m unittest build_tools.product_version_test win32.installer.build_installer_test build_tools.gen_win32_resource_header_test win32.tip.build_tip_forwarder_dll_test
+            if ($LASTEXITCODE -ne 0) { throw 'Product version tests failed.' }
+          }
+          finally {
+            Pop-Location
+          }
+
+      - name: Test reference dictionary import
+        shell: pwsh
+        run: |
+          python -m unittest discover --start-directory tools/dictionary --pattern 'test_*.py'
+          if ($LASTEXITCODE -ne 0) { throw 'Dictionary import tests failed.' }
+
+      - name: Test updater version compatibility
+        shell: pwsh
+        run: pwsh -NoProfile -File .github/scripts/test-updater.ps1
+
+      - name: Test Windows Installer metadata extraction
+        shell: pwsh
+        run: pwsh -NoProfile -File .github/scripts/test-msi-metadata.ps1
+
+      - name: Configure product version and check published release ordering
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $arguments = @('configure', '--version-file', 'src/product_version.txt', '--materialize-version-file', '--env-file', $env:GITHUB_ENV,
+                         '--output', 'release-version.json', '--test-targets', 'test-targets.json', '--pe-targets', 'pe-targets.json')
+          if ($env:GITHUB_REF -eq 'refs/heads/release/context-ai-v1.0.5.0') {
+            $publishedTags = @(gh api "repos/$($env:GITHUB_REPOSITORY)/releases?per_page=100" --paginate --jq '.[] | select(.draft == false) | .tag_name')
+            if ($LASTEXITCODE -ne 0) { throw 'Could not read published release tags.' }
+            ConvertTo-Json -InputObject @($publishedTags) | Set-Content -LiteralPath 'previous-release-tags.json' -Encoding utf8
+            $arguments += @('--tag', 'v1.0.5.0', '--previous-tags', 'previous-release-tags.json')
+          }
+          python .github/scripts/release_validation.py @arguments
+          if ($LASTEXITCODE -ne 0) { throw 'Product release version validation failed.' }
+
+      - name: Build and verify the local AI payload
+        shell: pwsh
+        run: |
+          $payload = New-Item -Type Directory -Path src/win32/installer/context_ai_payload
+          $release = Get-Content release-version.json -Raw | ConvertFrom-Json
+          $peVersion = "$($release.msi_version).0"
+          cmake -S tools/context-ai-native -B context-native-build -G 'Visual Studio 18 2026' -A x64 "-DLLAMA_SOURCE=$PWD/pinned-llama" "-DCONTEXT_AI_PE_VERSION=$peVersion"
+          if ($LASTEXITCODE -ne 0) { throw 'Native configure failed' }
+          cmake --build context-native-build --config Release --target mozc_date_context_ai context_policy_test --parallel 3
+          if ($LASTEXITCODE -ne 0) { throw 'Native compile failed' }
+          ctest --test-dir context-native-build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Native tests failed' }
+          $dll = Get-Item context-native-build/Release/mozc_date_context_ai.dll
+          if ($dll.VersionInfo.FileVersion -ne $peVersion -or $dll.VersionInfo.ProductVersion -ne $peVersion) { throw 'Native AI DLL version resource mismatch' }
+          Copy-Item $dll.FullName $payload.FullName
+          $model = Join-Path $payload.FullName 'mozc_date_context_small.gguf'
+          $url = 'https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf/resolve/ef3e66e3665fe6a19598e6578e9b88a994b647fd/ggml-model-Q5_K_M.gguf'
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 180 --max-filesize 75000000 --output $model $url
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned model download failed' }
+          Get-Content tools/context-ai-native/NOTICES.txt,tools/context-ai-native/LICENSE-KazumaProject,tools/context-ai-native/LICENSE-llama.cpp | Set-Content -Encoding utf8 (Join-Path $payload.FullName 'mozc_date_context_notices.txt')
+          python -X utf8 tools/context-ai-native/verify_payload.py $payload.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'DLL or model smoke failed' }
+
+      - name: Restore dependency cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: src/third_party_cache
+          key: update_deps-${{ runner.os }}-x64-${{ hashFiles('src/build_tools/update_deps.py') }}
+
+      - name: Install dependencies
+        shell: cmd
+        working-directory: .\src
+        run: python build_tools/update_deps.py
+
+      - name: Cache compiled Qt SDK
+        id: qt-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: src/third_party/qt
+          key: mozc-date-qt-${{ runner.os }}-${{ runner.arch }}-windows-2025-x64-release-6.9.1-${{ hashFiles('src/build_tools/build_qt.py', 'src/build_tools/update_deps.py', 'src/build_tools/vs_util.py') }}
+
+      - name: Build Qt for x64
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        shell: cmd
+        working-directory: .\src
+        run: python build_tools/build_qt.py --release --confirm_license --target_arch=x64
+
+      - name: Free disk space
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        shell: cmd
+        working-directory: .\src
+        run: rmdir third_party\qt_src /s /q
+
+      - name: Test versions, settings, date and English word rewriters
+        shell: pwsh
+        working-directory: .\src
+        env:
+          ANDROID_NDK_HOME: ""
+        run: |
+          $targets = @(Get-Content -LiteralPath '../test-targets.json' -Raw | ConvertFrom-Json)
+          $targets += @('//engine:context_ai_conversion_test', '//engine:engine_converter_test', '//win32/tip:tip_surrounding_text_test')
+          bazelisk test @targets --test_output=errors --action_env=MOZC_DATE_PRODUCT_VERSION --config release_build --platforms=//:windows-x86_64
+          if ($LASTEXITCODE -ne 0) { throw 'Required Windows tests failed.' }
+
+
+      - name: Replay Windows converter candidates through the native model
+        shell: pwsh
+        run: |
+          python -X utf8 tools/context-ai-native/replay_engine_context.py src/win32/installer/context_ai_payload src/bazel-testlogs/engine/engine_test/test.log
+          if ($LASTEXITCODE -ne 0) { throw 'The Windows conversion replay failed.' }
+
+      - name: Build x64 MSI
+        shell: pwsh
+        working-directory: .\src
+        env:
+          ANDROID_NDK_HOME: ""
+        run: |
+          bazelisk build package //base:product_version_json --define=mozc_date_context_ai=1 --action_env=MOZC_DATE_PRODUCT_VERSION --config release_build --platforms=//:windows-x86_64
+          if ($LASTEXITCODE -ne 0) { throw 'Windows MSI build failed.' }
+          $targets = @(Get-Content -LiteralPath '../pe-targets.json' -Raw | ConvertFrom-Json)
+          $query = 'set(' + ($targets -join ' ') + ')'
+          $binaryPaths = @(bazelisk cquery $query --output=files --action_env=MOZC_DATE_PRODUCT_VERSION --config release_build --platforms=//:windows-x86_64)
+          if ($LASTEXITCODE -ne 0) { throw 'Could not locate built PE binaries.' }
+          $binaryPaths += 'win32/installer/context_ai_payload/mozc_date_context_ai.dll'
+          $binaryPaths | Set-Content -LiteralPath '../built-pe-paths.txt' -Encoding utf8
+
+      - name: Prepare release assets
+        shell: pwsh
+        run: |
+          $msi = 'src/bazel-bin/win32/installer/Mozc64.msi'
+          Copy-Item -LiteralPath $msi -Destination 'Mozc64_x64.msi'
+          $hash = (Get-FileHash -LiteralPath 'Mozc64_x64.msi' -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath 'Mozc64_x64.msi.sha256' -Value "$hash  Mozc64_x64.msi" -Encoding ascii
+          $version = (Get-Content -LiteralPath src/product_version.txt -Raw).Trim()
+          if ($version -ne '1.0.5.0') { throw 'Unexpected manual installer version' }
+          $manual = "Mozc64_x64-v$version.msi"
+          Copy-Item -LiteralPath 'Mozc64_x64.msi' -Destination $manual
+          if ((Get-FileHash -LiteralPath $manual -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash) {
+            throw 'Versioned MSI differs from the updater MSI'
+          }
+          Set-Content -LiteralPath "$manual.sha256" -Value "$hash  $manual" -Encoding ascii
+
+      - name: Verify the files actually shipped in the MSI
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'mozc-msi-unpacked'
+          $p = Start-Process msiexec.exe -ArgumentList @('/a', (Join-Path $PWD 'Mozc64_x64.msi'), '/qn', "TARGETDIR=$target") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "MSI unpack failed: $($p.ExitCode)" }
+          $dll = @(Get-ChildItem -LiteralPath $target -Filter mozc_date_context_ai.dll -Recurse -File)
+          if ($dll.Count -ne 1) { throw 'Expected exactly one installed local AI DLL' }
+          python -X utf8 tools/context-ai-native/verify_payload.py $dll[0].DirectoryName
+          if ($LASTEXITCODE -ne 0) { throw 'Installed model bytes or scorer failed' }
+
+      - name: Verify product, About, MSI and PE versions
+        shell: pwsh
+        run: |
+          ./.github/scripts/read-msi-metadata.ps1 -Path 'Mozc64_x64.msi' -OutputPath 'msi-metadata.json' -BinaryPathsFile 'built-pe-paths.txt' -BinaryBaseDirectory 'src'
+          python .github/scripts/release_validation.py verify --expected release-version.json --generated src/bazel-bin/base/product_version.json --header src/bazel-bin/base/product_version_def.h --msi-metadata msi-metadata.json
+          if ($LASTEXITCODE -ne 0) { throw 'Built product version metadata is inconsistent.' }
+
+      - name: Record verified commit and feature evidence
+        shell: pwsh
+        run: |
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Could not identify the built commit.' }
+          $runUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          python .github/scripts/release_validation.py manifest --expected release-version.json --test-targets test-targets.json --commit $commit --expected-commit $env:GITHUB_SHA --repository $env:GITHUB_REPOSITORY --run-url $runUrl --event $env:GITHUB_EVENT_NAME --msi Mozc64_x64.msi --msi-metadata msi-metadata.json --output release-manifest.json --summary $env:GITHUB_STEP_SUMMARY
+          if ($LASTEXITCODE -ne 0) { throw 'Could not record verified release evidence.' }
+
+      - name: Include updater script for inspection
+        shell: pwsh
+        run: Copy-Item -LiteralPath src/gui/about_dialog/update-mozc-date.ps1 -Destination update-mozc-date.ps1
+
+      - name: Upload the verified release package
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          retention-days: 7
+          name: updater-no-proxy-test-only
+          path: |
+            Mozc64_x64.msi
+            Mozc64_x64.msi.sha256
+            Mozc64_x64-v1.0.5.0.msi
+            Mozc64_x64-v1.0.5.0.msi.sha256
+            release-manifest.json
+            update-mozc-date.ps1
+          if-no-files-found: error

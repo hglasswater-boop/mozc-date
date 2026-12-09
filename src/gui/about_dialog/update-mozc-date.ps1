@@ -3,6 +3,7 @@ param(
   [switch]$Force,
   [switch]$Quiet,
   [switch]$Check,
+  [switch]$NoProxy,
   [string]$CurrentVersion = ""
 )
 
@@ -20,10 +21,41 @@ $ApiHeaders = @{
   "X-GitHub-Api-Version" = "2022-11-28"
 }
 
+# Use the Windows inbox executable only in opt-in direct mode. --disable must
+# be first: a user curlrc must not override the updater's transport settings.
+function Invoke-DirectUpdateDownload([string]$Uri, [string]$OutFile) {
+  $curlPath = Join-Path $env:WINDIR 'System32\curl.exe'
+  $curl = Get-Command $curlPath -CommandType Application -ErrorAction SilentlyContinue
+  if (-not $curl) {
+    throw "プロキシを使わず更新するには Windows の curl.exe が必要です。"
+  }
+  $arguments = @('--disable', '--noproxy', '*', '--proto', '=https',
+                 '--proto-redir', '=https', '--location', '--max-redirs', '10',
+                 '--fail', '--silent', '--show-error', '--connect-timeout', '15',
+                 '--max-time', '300')
+  foreach ($header in $ApiHeaders.GetEnumerator()) {
+    $arguments += @('--header', "$($header.Key): $($header.Value)")
+  }
+  $arguments += @('--output', $OutFile, '--', $Uri)
+  & ($curl | Select-Object -First 1).Path @arguments
+  if ($LASTEXITCODE -ne 0) {
+    throw "プロキシを使わない通信に失敗しました (curl: $LASTEXITCODE)。"
+  }
+}
 function Get-LatestRelease {
   $uri = "https://api.github.com/repos/$Repository/releases/latest"
   try {
-    return Invoke-RestMethod -Uri $uri -Headers $ApiHeaders
+    if (-not $NoProxy) {
+      return Invoke-RestMethod -Uri $uri -Headers $ApiHeaders
+    }
+    $releaseFile = [IO.Path]::GetTempFileName()
+    try {
+      Invoke-DirectUpdateDownload $uri $releaseFile
+      return (Get-Content -LiteralPath $releaseFile -Raw -Encoding UTF8 |
+          ConvertFrom-Json)
+    } finally {
+      Remove-Item -LiteralPath $releaseFile -Force -ErrorAction SilentlyContinue
+    }
   }
   catch {
     throw "最新版の取得に失敗しました。まだ GitHub Release が作成されていないか、GitHub に接続できません。`n$($_.Exception.Message)"
@@ -123,8 +155,13 @@ $checksumPath = Join-Path $tempDirectory $ChecksumAssetName
 New-Item -ItemType Directory -Path $tempDirectory -Force | Out-Null
 try {
   Write-Host "mozc-date $tag をダウンロードしています..."
-  Invoke-WebRequest -UseBasicParsing -Uri $installerAsset.browser_download_url -Headers $ApiHeaders -OutFile $installerPath
-  Invoke-WebRequest -UseBasicParsing -Uri $checksumAsset.browser_download_url -Headers $ApiHeaders -OutFile $checksumPath
+  if ($NoProxy) {
+    Invoke-DirectUpdateDownload $installerAsset.browser_download_url $installerPath
+    Invoke-DirectUpdateDownload $checksumAsset.browser_download_url $checksumPath
+  } else {
+    Invoke-WebRequest -UseBasicParsing -Uri $installerAsset.browser_download_url -Headers $ApiHeaders -OutFile $installerPath
+    Invoke-WebRequest -UseBasicParsing -Uri $checksumAsset.browser_download_url -Headers $ApiHeaders -OutFile $checksumPath
+  }
 
   $expectedHash = (((Get-Content -LiteralPath $checksumPath -Raw) -split '\s+')[0]).ToLowerInvariant()
   $actualHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()

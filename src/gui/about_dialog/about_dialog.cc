@@ -36,6 +36,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QProcess>
+#include <QSettings>
 #include <QTemporaryFile>
 #include <algorithm>
 #include <memory>
@@ -86,6 +87,12 @@ void SetLabelText(QLabel *label) {
 }
 
 #ifdef _WIN32
+constexpr char kNoProxySetting[] = "update/no_proxy";
+
+QSettings UpdaterSettings() {
+  return QSettings(QStringLiteral("mozc-date"), QStringLiteral("Updater"));
+}
+
 QString ExtractUpdaterScript() {
   QFile resource(QStringLiteral(":/update-mozc-date.ps1"));
   if (!resource.open(QIODevice::ReadOnly)) {
@@ -146,6 +153,15 @@ AboutDialog::AboutDialog(QWidget *parent)
   const QString current_version =
       QString::fromStdString(Version::GetProductVersion()).trimmed();
   const std::string current_msi_version = Version::GetMsiProductVersion();
+  noProxyCheckBox->setChecked(
+      UpdaterSettings().value(QLatin1String(kNoProxySetting), false).toBool());
+  QObject::connect(noProxyCheckBox, &QCheckBox::toggled, this,
+                   [this](bool checked) {
+    UpdaterSettings().setValue(QLatin1String(kNoProxySetting), checked);
+    updateButton->setEnabled(false);
+    updateStatusLabel->setToolTip(QString());
+    updateStatusLabel->setText(QString::fromUtf8("もう一度更新を確認してください。"));
+  });
   updateButton->setEnabled(false);
   updateStatusLabel->setText(
       QString::fromUtf8("現在のバージョン: %1").arg(current_version));
@@ -159,7 +175,9 @@ AboutDialog::AboutDialog(QWidget *parent)
       return;
     }
     checkUpdateButton->setEnabled(false);
+    noProxyCheckBox->setEnabled(false);
     updateButton->setEnabled(false);
+    updateStatusLabel->setToolTip(QString());
     updateStatusLabel->setText(QString::fromUtf8("更新を確認しています..."));
 
     auto *process = new QProcess(this);
@@ -171,6 +189,7 @@ AboutDialog::AboutDialog(QWidget *parent)
                       current_msi_version](
                          int exit_code, QProcess::ExitStatus exit_status) {
       checkUpdateButton->setEnabled(true);
+      noProxyCheckBox->setEnabled(true);
       QFile::remove(script_path);
       if (exit_status != QProcess::NormalExit || exit_code != 0) {
         updateStatusLabel->setText(
@@ -209,29 +228,36 @@ AboutDialog::AboutDialog(QWidget *parent)
       }
       QFile::remove(script_path);
       checkUpdateButton->setEnabled(true);
+      noProxyCheckBox->setEnabled(true);
       updateStatusLabel->setText(
           QString::fromUtf8("更新ツールを起動できませんでした。"));
       updateStatusLabel->setToolTip(process->errorString());
       process->deleteLater();
     });
-    process->start(QStringLiteral("powershell.exe"),
-                   {QStringLiteral("-NoProfile"),
-                    QStringLiteral("-NonInteractive"),
-                    QStringLiteral("-ExecutionPolicy"),
-                    QStringLiteral("Bypass"), QStringLiteral("-File"),
-                    script_path, QStringLiteral("-Check")});
+    QStringList arguments{QStringLiteral("-NoProfile"),
+                          QStringLiteral("-NonInteractive"),
+                          QStringLiteral("-ExecutionPolicy"),
+                          QStringLiteral("Bypass"), QStringLiteral("-File"),
+                          script_path, QStringLiteral("-Check")};
+    if (noProxyCheckBox->isChecked()) {
+      arguments.append(QStringLiteral("-NoProxy"));
+    }
+    process->start(QStringLiteral("powershell.exe"), arguments);
   });
 
   QObject::connect(updateButton, &QPushButton::clicked, this,
                    [this, current_version]() {
     const QString script_path = ExtractUpdaterScript();
+    QStringList arguments{QStringLiteral("-NoProfile"),
+                          QStringLiteral("-ExecutionPolicy"),
+                          QStringLiteral("Bypass"), QStringLiteral("-File"),
+                          script_path, QStringLiteral("-CurrentVersion"),
+                          current_version};
+    if (noProxyCheckBox->isChecked()) {
+      arguments.append(QStringLiteral("-NoProxy"));
+    }
     if (script_path.isEmpty() ||
-        !QProcess::startDetached(
-            QStringLiteral("powershell.exe"),
-            {QStringLiteral("-NoProfile"),
-             QStringLiteral("-ExecutionPolicy"),
-             QStringLiteral("Bypass"), QStringLiteral("-File"), script_path,
-             QStringLiteral("-CurrentVersion"), current_version})) {
+        !QProcess::startDetached(QStringLiteral("powershell.exe"), arguments)) {
       updateStatusLabel->setText(
           QString::fromUtf8("更新ツールを起動できませんでした。"));
       return;
