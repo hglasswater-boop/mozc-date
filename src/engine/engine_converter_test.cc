@@ -532,6 +532,7 @@ TEST_F(EngineConverterTest, ContextAiUsesCompositionWhenHostTextIsUnavailable) {
   };
   const Example examples[] = {
       {true, false, false, false, "入力中のみ"},
+      {true, true, false, false, "確定文あり"},
       {false, true, false, false, "保護対象"},
       {true, false, true, false, "保護対象"},
       {true, false, false, true, "保護対象"},
@@ -556,7 +557,8 @@ TEST_F(EngineConverterTest, ContextAiUsesCompositionWhenHostTextIsUnavailable) {
       context.set_input_field_type(Context::PASSWORD);
     }
     if (example.supplies_editor_text) {
-      context.set_mozc_date_context_ai_text("使ってはいけない文脈");
+      context.set_mozc_date_context_ai_text(
+          example.allow_composition ? "前の文章。" : "使ってはいけない文脈");
     }
     auto preferences = converter.conversion_preferences();
     preferences.request_context_ai = true;

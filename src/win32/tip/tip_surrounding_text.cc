@@ -54,24 +54,66 @@
 namespace mozc {
 namespace win32 {
 namespace tsf {
+
+ContextAiScopePolicy ClassifyContextAiScopes(
+    bool scope_readable, std::span<const InputScope> scopes) {
+  if (!scope_readable) return ContextAiScopePolicy::kUnavailable;
+  if (scopes.empty()) return ContextAiScopePolicy::kDefault;
+  bool composition_only = false;
+  for (const InputScope scope : scopes) {
+    switch (scope) {
+      case IS_PASSWORD:
+      case IS_PRIVATE:
+      case IS_NUMERIC_PASSWORD:
+      case IS_NUMERIC_PIN:
+      case IS_ALPHANUMERIC_PIN:
+      case IS_ALPHANUMERIC_PIN_SET:
+        return ContextAiScopePolicy::kProtected;
+      case IS_DEFAULT:
+      case IS_HIRAGANA:
+      case IS_TEXT:
+      case IS_CHAT:
+      case IS_CHAT_WITHOUT_EMOJI:
+        break;
+      default:
+        composition_only = true;
+        break;
+    }
+  }
+  return composition_only ? ContextAiScopePolicy::kCompositionOnly
+                          : ContextAiScopePolicy::kPlainText;
+}
+
+bool CanReadContextAiPrefix(ContextAiScopePolicy selection_policy,
+                            ContextAiScopePolicy composition_policy) {
+  using Policy = ContextAiScopePolicy;
+  if (selection_policy == Policy::kProtected ||
+      composition_policy == Policy::kProtected ||
+      selection_policy == Policy::kCompositionOnly ||
+      composition_policy == Policy::kCompositionOnly) {
+    return false;
+  }
+  // Keep the original default selection path. To recover from an inaccessible
+  // selection, require an explicit natural-language scope on the owned range.
+  return selection_policy == Policy::kDefault ||
+         selection_policy == Policy::kPlainText ||
+         composition_policy == Policy::kPlainText;
+}
+
 namespace {
 
 constexpr int kMaxSurroundingLength = 20;
 constexpr int kMaxCharacterLength = 1024 * 1024;
 
-bool IsProtectedContextAiScope(InputScope scope) {
-  switch (scope) {
-    case IS_PASSWORD:
-    case IS_PRIVATE:
-    case IS_NUMERIC_PASSWORD:
-    case IS_NUMERIC_PIN:
-    case IS_ALPHANUMERIC_PIN:
-    case IS_ALPHANUMERIC_PIN_SET:
-      return true;
-    default:
-      return false;
-  }
+ContextAiScopePolicy ReadContextAiScope(ITfRange* range,
+                                        TfEditCookie edit_cookie) {
+  if (!range) return ContextAiScopePolicy::kUnavailable;
+  std::vector<InputScope> scopes;
+  const HRESULT hr = TipRangeUtil::GetInputScopes(range, edit_cookie, &scopes);
+  return ClassifyContextAiScopes(SUCCEEDED(hr), scopes);
 }
+
+constexpr LONG kContextAiPrefixLimit = 120;
 
 class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
  public:
@@ -84,64 +126,56 @@ class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
 
  private:
   STDMETHODIMP DoEditSession(TfEditCookie edit_cookie) override {
-    HRESULT result = S_OK;
-    {
-      wil::com_ptr_nothrow<ITfCompositionView> composition_view =
-          TipCompositionUtil::GetCompositionView(context_.get(), edit_cookie);
-      result_.in_composition = !!composition_view;
-    }
+    auto composition =
+        TipCompositionUtil::GetCompositionView(context_.get(), edit_cookie);
+    result_.in_composition = !!composition;
 
     wil::com_ptr_nothrow<ITfRange> selected_range;
-    {
-      result = TipRangeUtil::GetDefaultSelection(context_.get(), edit_cookie,
-                                                 &selected_range, nullptr);
-      if (FAILED(result)) {
-        return result;
+    HRESULT result = TipRangeUtil::GetDefaultSelection(
+        context_.get(), edit_cookie, &selected_range, nullptr);
+    if (SUCCEEDED(result) && !selected_range) result = E_FAIL;
+    const TF_HALTCOND halt_cond = {nullptr, TF_ANCHOR_START, TF_HF_OBJECT};
+    if (include_context_ai_ && !move_anchor_) {
+      wil::com_ptr_nothrow<ITfRange> prefix;
+      if (composition && FAILED(composition->GetRange(&prefix))) {
+        prefix.reset();
       }
-
-      result = TipRangeUtil::GetText(selected_range.get(), edit_cookie,
-                                     &result_.selected_text);
-      result_.has_selected_text = SUCCEEDED(result);
-
-      // For reconversion, the active selection end should be moved to the
-      // front character.
-      if (move_anchor_) {
-        result = TipRangeUtil::SetSelection(context_.get(), edit_cookie,
-                                            selected_range.get(), TF_AE_START);
-        if (FAILED(result)) {
-          return result;
+      const auto selection_policy = ReadContextAiScope(
+          SUCCEEDED(result) ? selected_range.get() : nullptr, edit_cookie);
+      const auto composition_policy =
+          ReadContextAiScope(prefix.get(), edit_cookie);
+      result_.context_ai_protected =
+          selection_policy == ContextAiScopePolicy::kProtected ||
+          composition_policy == ContextAiScopePolicy::kProtected;
+      LONG shifted = 0;
+      if (prefix && CanReadContextAiPrefix(selection_policy, composition_policy) &&
+          SUCCEEDED(prefix->Collapse(edit_cookie, TF_ANCHOR_START)) &&
+          SUCCEEDED(prefix->ShiftStart(edit_cookie, -kContextAiPrefixLimit,
+                                       &shifted, &halt_cond))) {
+        std::wstring candidate;
+        if (SUCCEEDED(TipRangeUtil::GetText(prefix.get(), edit_cookie, &candidate)) &&
+            candidate.size() <= static_cast<size_t>(kContextAiPrefixLimit)) {
+          result_.context_ai_preceding_text = std::move(candidate);
+          result_.has_context_ai_preceding_text = true;
         }
       }
     }
 
-    const TF_HALTCOND halt_cond = {nullptr, TF_ANCHOR_START, TF_HF_OBJECT};
+    if (FAILED(result)) {
+      // A reliable composition anchor can provide AI context even if an
+      // editor does not expose an independent selection range.
+      return (result_.has_context_ai_preceding_text || result_.context_ai_protected)
+                 ? S_OK
+                 : result;
+    }
 
-    if (include_context_ai_ && !move_anchor_) {
-      std::vector<InputScope> scopes;
-      bool eligible = SUCCEEDED(TipRangeUtil::GetInputScopes(
-          selected_range.get(), edit_cookie, &scopes));
-      for (const auto scope : scopes) {
-        if (IsProtectedContextAiScope(scope)) {
-          result_.context_ai_protected = true;
-        }
-        if (scope != IS_DEFAULT && scope != IS_HIRAGANA) eligible = false;
-      }
-      if (eligible && !result_.context_ai_protected && result_.in_composition) {
-        auto composition =
-            TipCompositionUtil::GetCompositionView(context_.get(), edit_cookie);
-        wil::com_ptr_nothrow<ITfRange> prefix;
-        LONG shifted = 0;
-        if (composition && SUCCEEDED(composition->GetRange(&prefix)) &&
-            prefix && SUCCEEDED(prefix->Collapse(edit_cookie, TF_ANCHOR_START)) &&
-            SUCCEEDED(prefix->ShiftStart(edit_cookie, -120, &shifted, &halt_cond))) {
-          result_.has_context_ai_preceding_text = SUCCEEDED(
-              TipRangeUtil::GetText(prefix.get(), edit_cookie,
-                                    &result_.context_ai_preceding_text));
-          if (!result_.has_context_ai_preceding_text) {
-            result_.context_ai_preceding_text.clear();
-          }
-        }
-      }
+    result = TipRangeUtil::GetText(selected_range.get(), edit_cookie,
+                                   &result_.selected_text);
+    result_.has_selected_text = SUCCEEDED(result);
+    if (move_anchor_) {
+      result = TipRangeUtil::SetSelection(context_.get(), edit_cookie,
+                                          selected_range.get(), TF_AE_START);
+      if (FAILED(result)) return result;
     }
 
     {

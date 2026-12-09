@@ -30,6 +30,7 @@
 #include "win32/tip/tip_surrounding_text.h"
 
 #include <cstddef>
+#include <array>
 #include <string>
 
 #include "base/win32/wide_char.h"
@@ -39,6 +40,30 @@ namespace mozc {
 namespace win32 {
 namespace tsf {
 namespace {
+
+TEST(TipSurroundingTextUtilTest, ContextAiReadsPlainTextAndProtectsSpecialFields) {
+  using Policy = ContextAiScopePolicy;
+  EXPECT_EQ(ClassifyContextAiScopes(false, {}), Policy::kUnavailable);
+  EXPECT_EQ(ClassifyContextAiScopes(true, {}), Policy::kDefault);
+  EXPECT_EQ(ClassifyContextAiScopes(true, std::array{IS_TEXT, IS_HIRAGANA}),
+            Policy::kPlainText);
+  EXPECT_EQ(ClassifyContextAiScopes(true, std::array{IS_CHAT_WITHOUT_EMOJI}),
+            Policy::kPlainText);
+  EXPECT_EQ(ClassifyContextAiScopes(true, std::array{IS_TEXT, IS_URL}),
+            Policy::kCompositionOnly);
+  for (const auto scope : {IS_PASSWORD, IS_PRIVATE, IS_NUMERIC_PASSWORD,
+                           IS_NUMERIC_PIN, IS_ALPHANUMERIC_PIN,
+                           IS_ALPHANUMERIC_PIN_SET}) {
+    EXPECT_EQ(ClassifyContextAiScopes(true, std::array{IS_TEXT, scope}),
+              Policy::kProtected);
+  }
+  EXPECT_TRUE(CanReadContextAiPrefix(Policy::kUnavailable, Policy::kPlainText));
+  EXPECT_TRUE(CanReadContextAiPrefix(Policy::kDefault, Policy::kUnavailable));
+  EXPECT_FALSE(CanReadContextAiPrefix(Policy::kUnavailable, Policy::kDefault));
+  EXPECT_FALSE(CanReadContextAiPrefix(Policy::kProtected, Policy::kPlainText));
+  EXPECT_FALSE(CanReadContextAiPrefix(Policy::kPlainText, Policy::kProtected));
+  EXPECT_FALSE(CanReadContextAiPrefix(Policy::kCompositionOnly, Policy::kPlainText));
+}
 
 TEST(TipSurroundingTextUtilTest, MeasureCharactersBackward) {
   {

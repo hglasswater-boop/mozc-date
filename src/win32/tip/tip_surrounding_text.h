@@ -30,9 +30,11 @@
 #ifndef MOZC_WIN32_TIP_TIP_SURROUNDING_TEXT_H_
 #define MOZC_WIN32_TIP_TIP_SURROUNDING_TEXT_H_
 
+#include <inputscope.h>
 #include <msctf.h>
 
 #include <cstddef>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -41,6 +43,20 @@
 namespace mozc {
 namespace win32 {
 namespace tsf {
+
+enum class ContextAiScopePolicy {
+  kUnavailable,
+  kDefault,
+  kPlainText,
+  kCompositionOnly,
+  kProtected,
+};
+
+ContextAiScopePolicy ClassifyContextAiScopes(
+    bool scope_readable, std::span<const InputScope> scopes);
+
+bool CanReadContextAiPrefix(ContextAiScopePolicy selection_policy,
+                            ContextAiScopePolicy composition_policy);
 
 struct TipSurroundingTextInfo {
   std::wstring preceding_text;
