@@ -667,7 +667,10 @@ mozc_cc_library(
     name = "english_word_dictionary_rewriter",
     srcs = ["english_word_dictionary_rewriter.cc"],
     hdrs = ["english_word_dictionary_rewriter.h"],
-    textual_hdrs = ["english_word_dictionary_data.inc"],
+    textual_hdrs = [
+        "english_plural_completion_data.inc",
+        "english_word_dictionary_data.inc",
+    ],
     deps = [
         ":rewriter_interface",
         "//base:util",
