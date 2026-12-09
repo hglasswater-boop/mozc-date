@@ -230,7 +230,7 @@ jobs:
             Get-Item -LiteralPath $files[0]
           }
           Install previous.msi
-          if ((InstalledServer).VersionInfo.FileVersion -ne '101.0.5.0') { throw 'Unexpected previous version' }
+          if ((InstalledServer).VersionInfo.FileVersion -ne '101.0.4.0') { throw 'Unexpected previous version' }
           Install Mozc64_x64-v1.0.5.0.msi
           $current = InstalledServer
           if ($current.VersionInfo.FileVersion -ne '101.0.5.0') { throw 'Unexpected updated version' }
