@@ -1,0 +1,48 @@
+name: Windows IME live-test environment probe
+on:
+  push:
+    branches: [experiment/windows-ime-live-test-preflight]
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.repository == 'hglasswater-boop/mozc-date'
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - name: Inspect the desktop available to Windows CI
+        shell: pwsh
+        run: |
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class ImeDesktopProbe {
+            [DllImport("user32.dll", SetLastError = true)]
+            public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+            [DllImport("user32.dll")]
+            public static extern bool CloseDesktop(IntPtr desktop);
+            [DllImport("user32.dll")]
+            public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+            public static extern bool GetUserObjectInformation(IntPtr handle, int index,
+                StringBuilder info, int size, out int needed);
+          }
+          '@
+          Write-Host ("RunnerProcessSessionId=" + (Get-Process -Id $PID).SessionId)
+          $desktop = [ImeDesktopProbe]::OpenInputDesktop(0, $false, 1)
+          if ($desktop -eq [IntPtr]::Zero) {
+            Write-Host 'InteractiveInputDesktop=unavailable'
+          } else {
+            try {
+              $name = [Text.StringBuilder]::new(256)
+              [int]$size = 0
+              $known = [ImeDesktopProbe]::GetUserObjectInformation($desktop, 2, $name, 512, [ref]$size)
+              if ($known) { Write-Host ("InteractiveInputDesktop=" + $name.ToString()) }
+              else { Write-Host 'InteractiveInputDesktop=unknown' }
+            } finally { [void][ImeDesktopProbe]::CloseDesktop($desktop) }
+          }
+          Write-Host ("HasForegroundWindow=" + ([ImeDesktopProbe]::GetForegroundWindow() -ne [IntPtr]::Zero))
+          Write-Host ("NotepadAvailable=" + [bool](Get-Command notepad.exe -ErrorAction SilentlyContinue))
+          Write-Host ("TextServicesAvailable=" + (Test-Path "$env:SystemRoot\System32\ctfmon.exe"))
+          Write-Host 'This probe does not count as a live IME typing test.'
