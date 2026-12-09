@@ -50,7 +50,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not set local AI configuration' }
           $p = Start-Process msiexec.exe -ArgumentList ('/i "{0}" /qn REBOOT=ReallySuppress' -f $msi) -Wait -PassThru
           if ($p.ExitCode -notin @(0,3010)) { throw "MSI install failed: $($p.ExitCode)" }
-          $server = Get-Item (Join-Path $env:ProgramFiles 'Mozc/mozc_server.exe')
+          $dirs = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | Select-Object -Unique
+          $servers = @($dirs | ForEach-Object { Join-Path $_ 'Mozc/mozc_server.exe' } | Where-Object { Test-Path -LiteralPath $_ })
+          if ($servers.Count -ne 1) { throw 'Expected one installed Mozc server' }
+          $server = Get-Item -LiteralPath $servers[0]
           if ($server.VersionInfo.FileVersion -ne '101.0.5.0') { throw 'Wrong installed version' }
           Write-Host "Verified v1.0.5.0 with AI $env:MOZC_SMOKE_AI (150 ms)"
           Write-Host "MSI install exit: $($p.ExitCode); no reboot performed"
