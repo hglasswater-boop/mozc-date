@@ -1,0 +1,55 @@
+name: Windows AI inference latency A-B (test only)
+on:
+  push:
+    branches: [experiment/context-ai-prompt-latency]
+permissions:
+  contents: read
+jobs:
+  ab:
+    if: github.repository == 'hglasswater-boop/mozc-date'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: azooKey/llama.cpp
+          ref: 88b97a47dc7f5892e2d5a6856fbe9cfe237f9e5c
+          path: pinned-llama
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 789ac3321ea7556097a4e51b574ac61ba940a923
+          path: pinned-baseline
+          persist-credentials: false
+      - name: Build both DLLs with the same model backend
+        shell: pwsh
+        run: |
+          cmake -S tools/context-ai-native -B pair -G 'Visual Studio 18 2026' -A x64 "-DLLAMA_SOURCE=$PWD/pinned-llama" '-DCONTEXT_AI_PE_VERSION=101.0.6.0'
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
+          cmake --build pair --config Release --target mozc_date_context_ai context_policy_test --parallel 3
+          if ($LASTEXITCODE -ne 0) { throw 'Trial build failed' }
+          ctest --test-dir pair -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Policy tests failed' }
+          $out = New-Item -ItemType Directory -Path ab-output
+          Copy-Item pair/Release/mozc_date_context_ai.dll "$out/trial.dll"
+          $file = 'tools/context-ai-native/zenz/runner.cpp'
+          Copy-Item "pinned-baseline/$file" $file -Force
+          (Get-Item -LiteralPath $file).LastWriteTimeUtc = [DateTime]::UtcNow
+          cmake --build pair --config Release --target mozc_date_context_ai --parallel 3
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline build failed' }
+          Copy-Item pair/Release/mozc_date_context_ai.dll "$out/baseline.dll"
+          if ((Get-FileHash "$out/baseline.dll").Hash -eq (Get-FileHash "$out/trial.dll").Hash) { throw 'DLLs must differ' }
+      - name: Compare ranking and time on synthetic candidate lists
+        shell: pwsh
+        run: |
+          $dst = Join-Path $PWD 'ab-output/mozc_date_context_small.gguf'
+          $url = 'https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf/resolve/ef3e66e3665fe6a19598e6578e9b88a994b647fd/ggml-model-Q5_K_M.gguf'
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 180 --max-filesize 75000000 --output $dst $url
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned model download failed' }
+          $sha = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash
+          if ($sha -ne '29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673') { throw 'Pinned model hash mismatch' }
+          python -X utf8 tools/context-ai-native/benchmark_rank_windows.py ab-output/baseline.dll ab-output/trial.dll $dst
+          if ($LASTEXITCODE -ne 0) { throw 'Ranking parity test failed' }

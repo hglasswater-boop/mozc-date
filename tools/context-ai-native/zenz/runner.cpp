@@ -19,6 +19,8 @@ namespace
 struct KvState
 {
     std::vector<llama_token> prev_tokens;
+    std::vector<float> prompt_logits;
+    float prompt_logsumexp = 0.0f;
 };
 
 static void die(const std::string &msg)
@@ -362,45 +364,50 @@ static ScoreResult score_candidate_core(
         return result;
     }
 
-    const int start_offset = static_cast<int>(prompt_tokens.size()) - 1;
-    if (start_offset < 0)
+    if (candidate_tokens.empty())
     {
+        result.ok = !prompt_tokens.empty();
         return result;
     }
-
-    const float *logits_all = get_logits_kv(ctx, seq_id, tokens, start_offset, kv);
-    if (!logits_all)
+    if (prompt_tokens.empty())
     {
         return result;
     }
 
     const int32_t n_vocab = llama_vocab_n_tokens(vocab);
-    const size_t score_begin = prompt_tokens.size() + static_cast<size_t>(std::max(0, skip_prefix_tokens));
-    auto slice_ptr = [&](int slice_idx) -> const float *
-    {
-        return logits_all + static_cast<size_t>(slice_idx) * static_cast<size_t>(n_vocab);
-    };
+    const size_t prompt_size = prompt_tokens.size();
+    const bool first = kv.prompt_logits.empty();
+    const int start_offset = static_cast<int>(prompt_size) - (first ? 1 : 0);
+    const float *logits_all = nullptr;
 
+    // The final candidate token is a scoring target, not an input needed to
+    // predict that target. Also reuse the last prompt distribution within this
+    // candidate set, rather than recomputing it for every branch.
+    tokens.pop_back();
+    if (first || tokens.size() > prompt_size)
+    {
+        logits_all = get_logits_kv(ctx, seq_id, tokens, start_offset, kv);
+        if (!logits_all)
+        {
+            return result;
+        }
+        if (first)
+        {
+            kv.prompt_logits.assign(logits_all, logits_all + n_vocab);
+            kv.prompt_logsumexp = logsumexp(kv.prompt_logits.data(), n_vocab);
+        }
+    }
+
+    const size_t score_begin = static_cast<size_t>(std::max(0, skip_prefix_tokens));
     float sum_score = 0.0f;
     int count = 0;
-    for (size_t i = prompt_tokens.size(); i < tokens.size(); ++i)
+    for (size_t i = score_begin; i < candidate_tokens.size(); ++i)
     {
-        const int slice_idx = static_cast<int>(i) - 1 - start_offset;
-        if (slice_idx < 0)
-        {
-            continue;
-        }
-        const float *dist = slice_ptr(slice_idx);
-
-        if (i < score_begin)
-        {
-            continue;
-        }
-
-        const float lse = logsumexp(dist, n_vocab);
-        const llama_token actual_tok = tokens[i];
-        const float actual_logp = dist[static_cast<int>(actual_tok)] - lse;
-        sum_score += actual_logp;
+        const float* dist = i == 0 ? kv.prompt_logits.data() :
+            logits_all + (prompt_size + i - 1 - start_offset) *
+                static_cast<size_t>(n_vocab);
+        const float lse = i == 0 ? kv.prompt_logsumexp : logsumexp(dist, n_vocab);
+        sum_score += dist[static_cast<int>(candidate_tokens[i])] - lse;
         ++count;
     }
 
@@ -541,6 +548,7 @@ std::vector<ScoreResult> Runner::score_candidates(
     auto clear = [&] {
         llama_kv_cache_seq_rm(ctx_, 0, 0, -1);
         impl_->kv.prev_tokens.clear();
+        impl_->kv.prompt_logits.clear();
     };
     clear();  // Reuse only inside one candidate set, never across requests.
     for (size_t i = 0; i < tokenized.size(); ++i)
