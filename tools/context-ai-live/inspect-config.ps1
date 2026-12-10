@@ -36,27 +36,10 @@ foreach ($pass in @('set', 'verify')) {
     "Pass=$pass Requested=$expected Observed=$observed" | Tee-Object -FilePath $report -Append
     if ("$observed" -ne $expected) { throw 'Installed AI setting failed verification' }
     if ($pass -eq 'set') {
-      $ok = Find-Element $window '^&?(OK|ＯＫ|確定)
-  } catch {
-    "Pass=$pass Requested=$expected Observed=unavailable Reason=$($_.Exception.Message)" | Tee-Object -FilePath $report -Append
-    throw
-  } finally {
-    $p.Refresh()
-    if (!$p.HasExited) {
-      [void]$p.CloseMainWindow()
-      if (!$p.WaitForExit(5000)) { throw 'Settings app did not close' }
-    }
-  }
-  Start-Sleep -Milliseconds 600
-}
- ([System.Windows.Automation.ControlType]::Button)
+      $ok = Find-Element $window '^&?(OK|ＯＫ|確定)$' ([System.Windows.Automation.ControlType]::Button)
       if (!$ok -or !$ok.Current.IsEnabled) { throw 'Enabled OK button not exposed' }
       $ok.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-      if (!$p.WaitForExit(7000)) {
-        $dialogs = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-        $short = @($dialogs | Where-Object { $_.Current.Name -match 'Config|update|設定|失敗|error' } | ForEach-Object { $_.Current.Name } | Select-Object -Unique -First 10)
-        throw ('OK did not close settings; dialog: ' + ($short -join ' | '))
-      }
+      if (!$p.WaitForExit(7000)) { throw 'OK did not close settings' }
     }
   } catch {
     "Pass=$pass Requested=$expected Observed=unavailable Reason=$($_.Exception.Message)" | Tee-Object -FilePath $report -Append
