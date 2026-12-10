@@ -131,6 +131,33 @@ TEST_F(ConfigHandlerTest, SetConfig) {
 #endif  // __ANDROID__ && CHANNEL_DEV
 }
 
+TEST_F(ConfigHandlerTest, ContextAiDefaultsOnAndPreservesExplicitOptOut) {
+  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
+  const std::string config_file =
+      FileUtil::JoinPath(temp_dir.path(), "mozc_context_ai_config");
+  ConfigHandler::SetConfigFileNameForTesting(config_file);
+  ConfigHandler::Reload();
+  EXPECT_TRUE(ConfigHandler::GetCopiedConfig().use_mozc_date_context_model());
+  EXPECT_TRUE(ConfigHandler::GetCopiedConfig().wait_for_mozc_date_context_model());
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().mozc_date_context_model_timeout_ms(),
+            150);
+
+  Config saved;
+  saved.set_use_date_conversion(false);
+  Config round_tripped;
+  ASSERT_TRUE(round_tripped.ParseFromString(saved.SerializeAsString()));
+  EXPECT_FALSE(round_tripped.has_use_mozc_date_context_model());
+  EXPECT_TRUE(round_tripped.use_mozc_date_context_model());
+
+  saved.set_use_mozc_date_context_model(false);
+  ConfigHandler::SetConfig(saved);
+  ConfigHandler::Reload();
+  const Config loaded = ConfigHandler::GetCopiedConfig();
+  EXPECT_TRUE(loaded.has_use_mozc_date_context_model());
+  EXPECT_FALSE(loaded.use_mozc_date_context_model());
+  EXPECT_FALSE(loaded.use_date_conversion());
+}
+
 TEST_F(ConfigHandlerTest, SetMetadata) {
   auto make_Config_with_clock = [](int seconds, bool incognito) {
     Config input = ConfigHandler::DefaultConfig();

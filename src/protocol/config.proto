@@ -304,7 +304,7 @@ message Config {
   optional bool use_date_conversion = 80 [default = true];
 
   // Local model, experimental until the Windows installer carries its DLL/model.
-  optional bool use_mozc_date_context_model = 410 [default = false];
+  optional bool use_mozc_date_context_model = 410 [default = true];
   optional bool wait_for_mozc_date_context_model = 411 [default = true];
   // Maximum blocking wait for the local model in milliseconds.
   optional int32 mozc_date_context_model_timeout_ms = 412 [default = 150];
