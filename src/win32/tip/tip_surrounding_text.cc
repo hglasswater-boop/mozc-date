@@ -137,6 +137,44 @@ void TracePrefix(const char* stage) {
 }
 
 
+class OriginalContextProbe final : public TipComImplements<ITfEditSession> {
+ public:
+  explicit OriginalContextProbe(ITfContext* context) : context_(context) {}
+ private:
+  STDMETHODIMP DoEditSession(TfEditCookie cookie) override {
+    const auto composition =
+        TipCompositionUtil::GetCompositionView(context_, cookie);
+    wil::com_ptr_nothrow<ITfRange> owned;
+    if (composition && SUCCEEDED(composition->GetRange(&owned)) && owned) {
+      TracePrefix("original-owned-range\\n");
+    } else {
+      TracePrefix(composition ? "original-no-range\\n"
+                              : "original-no-owned-composition\\n");
+    }
+    return S_OK;
+  }
+  ITfContext* const context_;
+};
+
+void TraceSelectionForPrefix(ITfRange* range, TfEditCookie cookie,
+                             ContextAiScopePolicy policy) {
+  using Policy = ContextAiScopePolicy;
+  switch (policy) {
+    case Policy::kDefault: TracePrefix("full-scope-default\\n"); break;
+    case Policy::kProtected: TracePrefix("full-scope-protected\\n"); break;
+    case Policy::kPlainText: TracePrefix("full-scope-plain-text\\n"); break;
+    case Policy::kCompositionOnly: TracePrefix("full-scope-composition-only\\n"); break;
+    case Policy::kUnavailable: TracePrefix("full-scope-unavailable\\n"); break;
+  }
+  BOOL empty = FALSE;
+  if (range == nullptr || FAILED(range->IsEmpty(cookie, &empty))) {
+    TracePrefix("full-selection-unavailable\\n");
+  } else {
+    TracePrefix(empty ? "full-selection-collapsed\\n"
+                      : "full-selection-not-collapsed\\n");
+  }
+}
+
 class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
  public:
   SurroudingTextUpdater(wil::com_ptr_nothrow<ITfContext> context,
@@ -171,6 +209,7 @@ class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
           composition_policy == ContextAiScopePolicy::kProtected;
       LONG shifted = 0;
       if (!composition) {
+        TraceSelectionForPrefix(selected_range.get(), edit_cookie, selection_policy);
         TracePrefix("no-owned-composition\n");
       } else if (!prefix) {
         TracePrefix("no-composition-range\n");
@@ -402,6 +441,21 @@ bool TipSurroundingText::Get(TipTextService* text_service, ITfContext* context,
   // When RequestEditSession fails, it does not maintain the reference count.
   // So we need to ensure that AddRef/Release should be called at least once
   // per object.
+  if (include_context_ai) {
+    if (full_context.get() == context) {
+      TracePrefix("same-key-and-full-context\\n");
+    } else {
+      TracePrefix("distinct-key-and-full-contexts\\n");
+      auto probe = MakeComPtr<OriginalContextProbe>(context);
+      HRESULT probe_result = E_FAIL;
+      const HRESULT probe_hr = context->RequestEditSession(
+          text_service->GetClientID(), probe.get(), TF_ES_SYNC | TF_ES_READ,
+          &probe_result);
+      if (FAILED(probe_hr) || FAILED(probe_result)) {
+        TracePrefix("original-request-failed\\n");
+      }
+    }
+  }
   auto updater = MakeComPtr<SurroudingTextUpdater>(full_context, false, include_context_ai);
 
   HRESULT edit_session_result = S_OK;
