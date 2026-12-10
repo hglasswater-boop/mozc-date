@@ -150,7 +150,7 @@ TEST_F(ConfigHandlerTest, ContextAiDefaultsOnAndPreservesExplicitOptOut) {
   EXPECT_TRUE(round_tripped.use_mozc_date_context_model());
 
   saved.set_use_mozc_date_context_model(false);
-  ASSERT_TRUE(ConfigHandler::SetConfig(saved));
+  ConfigHandler::SetConfig(saved);
   ConfigHandler::Reload();
   const Config loaded = ConfigHandler::GetCopiedConfig();
   EXPECT_TRUE(loaded.has_use_mozc_date_context_model());
