@@ -14,22 +14,56 @@ public static class CandidateProbe {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr FindWindow(string name, string title);
   [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
-  public static bool Visible() {
+  private static IntPtr Popup() {
     IntPtr w = FindWindow("MozcCandidateWindow", null);
-    if (w == IntPtr.Zero || !IsWindowVisible(w)) return false;
+    if (w == IntPtr.Zero || !IsWindowVisible(w)) return IntPtr.Zero;
     uint pid;
     GetWindowThreadProcessId(w, out pid);
-    try { return Process.GetProcessById((int)pid).ProcessName == "mozc_renderer"; }
-    catch (ArgumentException) { return false; }
+    try { return Process.GetProcessById((int)pid).ProcessName == "mozc_renderer" ? w : IntPtr.Zero; }
+    catch (ArgumentException) { return IntPtr.Zero; }
+  }
+  public static bool Visible() { return Popup() != IntPtr.Zero; }
+  [StructLayout(LayoutKind.Sequential)] private struct Rect { public int X, Y, R, B; }
+  [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Rect rect);
+  [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr window);
+  [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr window, IntPtr dc);
+  [DllImport("gdi32.dll")] private static extern uint GetPixel(IntPtr dc, int x, int y);
+  private static long Signature() {
+    IntPtr popup = Popup();
+    Rect r;
+    if (popup == IntPtr.Zero || !GetWindowRect(popup, out r)) return 0;
+    int width = r.R - r.X, height = r.B - r.Y;
+    if (width < 10 || height < 10) return 0;
+    IntPtr dc = GetDC(IntPtr.Zero);
+    if (dc == IntPtr.Zero) return 0;
+    long hash = 17;
+    try {
+      unchecked {
+        hash = hash * 31 + width;
+        hash = hash * 31 + height;
+        for (int y = 1; y < 8; ++y)
+          for (int x = 1; x < 6; ++x)
+            hash = hash * 31 + GetPixel(dc, r.X + width*x/6, r.Y + height*y/8);
+      }
+    } finally { ReleaseDC(IntPtr.Zero, dc); }
+    return hash == 0 ? 1 : hash;
   }
   public static double Measure(int windowBudget) {
-    if (Visible()) return -2.0;
+    // Conversion may replace a visible prediction popup instead of opening
+    // a new window. Measure the first stable changed frame in that case.
+    long original = Signature(), pending = 0;
+    double first = -1.0;
     var stopwatch = Stopwatch.StartNew();
     keybd_event(0x20, 0, 0, UIntPtr.Zero);
     keybd_event(0x20, 0, 2, UIntPtr.Zero);
     while (stopwatch.ElapsedMilliseconds < windowBudget) {
-      if (Visible()) return stopwatch.Elapsed.TotalMilliseconds;
-      Thread.Sleep(2);
+      long current = Signature();
+      if (current != 0 && current != original) {
+        if (current == pending) return first;
+        pending = current;
+        first = stopwatch.Elapsed.TotalMilliseconds;
+      } else { pending = 0; }
+      Thread.Sleep(8);
     }
     return -1.0;
   }
@@ -86,13 +120,13 @@ try {
     for ($i=0; $i -lt $texts.Count; ++$i) {
       Assert-Foreground
       foreach ($letter in $texts[$i].ToUpperInvariant().ToCharArray()) { Tap ([byte]$letter) }
-      if ([CandidateProbe]::Visible()) { throw 'Popup already visible during composition; sample is invalid' }
+      $preexisting = [CandidateProbe]::Visible()
       Assert-Foreground
       $ms = [CandidateProbe]::Measure(1500)
       Assert-Foreground
       if ($ms -lt 0) { throw "First candidate popup did not appear: pass $pass sample ${i}: $ms" }
       $kind = if ($i -eq 0) {'first'} elseif ($i -eq 6) {'date-control'} else {'warm'}
-      $rows.Add([pscustomobject]@{pass=$pass; variant=$variant; sample=$i; kind=$kind; milliseconds=[Math]::Round($ms,1)})
+      $rows.Add([pscustomobject]@{pass=$pass; variant=$variant; sample=$i; kind=$kind; prediction_preexisting=$preexisting; milliseconds=[Math]::Round($ms,1)})
       if ($i -in @(1,2,6)) {
         Start-Sleep -Milliseconds 120
         Save-Screen "$variant-$pass-$i"
