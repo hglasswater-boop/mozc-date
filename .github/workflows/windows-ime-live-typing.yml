@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Download exact tested MSI and enable local AI
+      - name: Install exact tested MSI
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -37,26 +37,6 @@ jobs:
           $expected = $Matches[1]
           if ((Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash -ne $expected) { throw 'PR #31 MSI checksum mismatch' }
           Write-Host "Verified PR #31 artifact MSI SHA-256: $expected"
-          @'
-          import os, re
-          from pathlib import Path
-          def varint(i):
-              out = bytearray()
-              while i > 127:
-                  out.append((i & 127) | 128)
-                  i >>= 7
-              out.append(i)
-              return out
-          source = Path('src/protocol/config.proto').read_text(encoding='utf-8')
-          result = bytearray()
-          for name, value in [('use_mozc_date_context_model', int(os.environ['MOZC_SMOKE_AI'] == 'enabled')), ('wait_for_mozc_date_context_model', 1), ('mozc_date_context_model_timeout_ms', 150)]:
-              field = int(re.search(r'\b' + name + r'\s*=\s*(\d+)', source)[1])
-              result += varint(field << 3) + varint(value)
-          config = Path(os.environ['LOCALAPPDATA']) / 'Mozc' / 'config1.db'
-          config.parent.mkdir(parents=True, exist_ok=True)
-          config.write_bytes(result)
-          '@ | python -
-          if ($LASTEXITCODE -ne 0) { throw 'Could not set local AI configuration' }
           $p = Start-Process msiexec.exe -ArgumentList ('/i "{0}" /qn REBOOT=ReallySuppress' -f $msi) -Wait -PassThru
           if ($p.ExitCode -notin @(0,3010)) { throw "MSI install failed: $($p.ExitCode)" }
           $dirs = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | Select-Object -Unique
@@ -81,13 +61,12 @@ jobs:
           if (!$vs) { throw 'MSVC tools not found' }
           & cmd /d /c ('call "' + (Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat') + '" && cl /nologo /EHsc /W3 /Fe:activate-mozc.exe tools/context-ai-live/activate-mozc.cc /link ole32.lib uuid.lib')
           if ($LASTEXITCODE -ne 0) { throw 'TSF profile probe compilation failed' }
-      - name: Read the installed AI checkbox through Windows accessibility
+      - name: Set and verify the installed AI checkbox through Windows accessibility
         shell: powershell
         env:
           MOZC_SMOKE_AI: ${{ matrix.ai }}
         run: |
           ./tools/context-ai-live/inspect-config.ps1
-        continue-on-error: true
       - name: Type into Notepad and a local browser form
         shell: pwsh
         run: ./tools/context-ai-live/capture.ps1
