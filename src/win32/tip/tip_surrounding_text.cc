@@ -115,12 +115,113 @@ ContextAiScopePolicy ReadContextAiScope(ITfRange* range,
 
 constexpr LONG kContextAiPrefixLimit = 120;
 
+bool IsFocusedKeyContext(ITfThreadMgr* manager, ITfContext* original) {
+  wil::com_ptr_nothrow<ITfDocumentMgr> document;
+  wil::com_ptr_nothrow<ITfContext> top;
+  if (!manager || FAILED(manager->GetFocus(&document)) || !document ||
+      FAILED(document->GetTop(&top)) || !top) return false;
+  const auto identity = ComQuery<IUnknown>(original);
+  return identity && ComQuery<IUnknown>(top.get()).get() == identity.get();
+}
+
+HWND ViewWindow(ITfContext* context) {
+  wil::com_ptr_nothrow<ITfContextView> view;
+  HWND hwnd = nullptr;
+  if (SUCCEEDED(context->GetActiveView(&view)) && view &&
+      SUCCEEDED(view->GetWnd(&hwnd))) {
+    return hwnd;
+  }
+  return nullptr;
+}
+
+// Only the edit control which owns keyboard focus may use a split TSF
+// context. Never accept a top-level window shared by multiple fields.
+bool IsFocusedPlainEditControl(HWND hwnd) {
+  if (!hwnd || hwnd != ::GetFocus() ||
+      ::GetWindowThreadProcessId(hwnd, nullptr) != ::GetCurrentThreadId()) {
+    return false;
+  }
+  WCHAR name[64] = {};
+  const UINT n = ::RealGetWindowClassW(hwnd, name, ARRAYSIZE(name));
+  if (n == 0 || n >= ARRAYSIZE(name) - 1) return false;
+  const std::wstring_view klass(name, n);
+  if (klass != L"Edit" && klass != L"RichEdit20W" &&
+      klass != L"RICHEDIT50W" && klass != L"RichEditD2DPT") {
+    return false;
+  }
+  const LONG_PTR style = ::GetWindowLongPtrW(hwnd, GWL_STYLE);
+  constexpr LONG_PTR kRequired = WS_CHILD | ES_MULTILINE;
+  if ((style & kRequired) != kRequired ||
+      (style & (ES_PASSWORD | ES_READONLY)) != 0) {
+    return false;
+  }
+  return true;
+}
+
+class KeyCompositionProbe final : public TipComImplements<ITfEditSession> {
+ public:
+  explicit KeyCompositionProbe(ITfContext* context) : context_(context) {}
+  bool owned() const { return owned_; }
+  ContextAiScopePolicy scope() const { return scope_; }
+
+ private:
+  STDMETHODIMP DoEditSession(TfEditCookie cookie) override {
+    const auto composition =
+        TipCompositionUtil::GetCompositionView(context_, cookie);
+    wil::com_ptr_nothrow<ITfRange> range;
+    if (composition && SUCCEEDED(composition->GetRange(&range)) && range) {
+      owned_ = true;
+      scope_ = ReadContextAiScope(range.get(), cookie);
+    }
+    return S_OK;
+  }
+  ITfContext* const context_;
+  bool owned_ = false;
+  ContextAiScopePolicy scope_ = ContextAiScopePolicy::kUnavailable;
+};
+
+// In the transitory case the editor owns committed text while the original
+// key context owns the composition. Verify the insertion point independently
+// under the editor's read cookie; never transfer a range between contexts.
+wil::com_ptr_nothrow<ITfRange> VerifiedEditorAnchor(
+    ITfContext* context, TfEditCookie cookie, ITfRange* selection,
+    ContextAiScopePolicy selection_scope, bool* protected_scope) {
+  using Policy = ContextAiScopePolicy;
+  if (!selection || (selection_scope != Policy::kDefault &&
+                     selection_scope != Policy::kPlainText)) {
+    return nullptr;
+  }
+  BOOL empty = FALSE;
+  if (FAILED(selection->IsEmpty(cookie, &empty)) || !empty) return nullptr;
+
+  auto inserter = ComQuery<ITfInsertAtSelection>(context);
+  wil::com_ptr_nothrow<ITfRange> insertion;
+  if (!inserter || FAILED(inserter->InsertTextAtSelection(
+                       cookie, TF_IAS_QUERYONLY, L"", 0, &insertion)) ||
+      !insertion) {
+    return nullptr;
+  }
+  const auto scope = ReadContextAiScope(insertion.get(), cookie);
+  if (scope == Policy::kProtected) *protected_scope = true;
+  if (scope != Policy::kDefault && scope != Policy::kPlainText) return nullptr;
+  LONG order = 0;
+  empty = FALSE;
+  if (FAILED(insertion->IsEmpty(cookie, &empty)) || !empty ||
+      FAILED(insertion->CompareStart(cookie, selection, TF_ANCHOR_START,
+                                    &order)) || order != 0) {
+    return nullptr;
+  }
+  return insertion;
+}
+
+
 class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
  public:
   SurroudingTextUpdater(wil::com_ptr_nothrow<ITfContext> context,
-                        bool move_anchor, bool include_context_ai = false)
+                        bool move_anchor, bool include_context_ai = false,
+                        HWND split_editor = nullptr)
       : context_(std::move(context)), move_anchor_(move_anchor),
-        include_context_ai_(include_context_ai) {}
+        include_context_ai_(include_context_ai), split_editor_(split_editor) {}
 
   const TipSurroundingTextInfo& result() const { return result_; }
 
@@ -147,8 +248,19 @@ class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
       result_.context_ai_protected =
           selection_policy == ContextAiScopePolicy::kProtected ||
           composition_policy == ContextAiScopePolicy::kProtected;
+      bool verified_split_anchor = false;
+      if (!composition && IsFocusedPlainEditControl(split_editor_)) {
+        prefix = VerifiedEditorAnchor(context_.get(), edit_cookie,
+                                      selected_range.get(), selection_policy,
+                                      &result_.context_ai_protected);
+        verified_split_anchor = !!prefix;
+      }
       LONG shifted = 0;
-      if (prefix && CanReadContextAiPrefix(selection_policy, composition_policy) &&
+      if (prefix && (!verified_split_anchor ||
+                     (ViewWindow(context_.get()) == split_editor_ &&
+                      IsFocusedPlainEditControl(split_editor_))) &&
+          (verified_split_anchor ||
+                     CanReadContextAiPrefix(selection_policy, composition_policy)) &&
           SUCCEEDED(prefix->Collapse(edit_cookie, TF_ANCHOR_START)) &&
           SUCCEEDED(prefix->ShiftStart(edit_cookie, -kContextAiPrefixLimit,
                                        &shifted, &halt_cond))) {
@@ -213,6 +325,7 @@ class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
   TipSurroundingTextInfo result_;
   bool move_anchor_;
   bool include_context_ai_;
+  HWND split_editor_;
 };
 
 class PrecedingTextDeleter final : public TipComImplements<ITfEditSession> {
@@ -352,7 +465,33 @@ bool TipSurroundingText::Get(TipTextService* text_service, ITfContext* context,
   // When RequestEditSession fails, it does not maintain the reference count.
   // So we need to ensure that AddRef/Release should be called at least once
   // per object.
-  auto updater = MakeComPtr<SurroudingTextUpdater>(full_context, false, include_context_ai);
+  const bool split = full_context.get() != context;
+  HWND split_editor = nullptr;
+  bool protected_key_scope = false;
+  auto* manager = text_service->GetThreadManager();
+  if (include_context_ai && split && IsFocusedKeyContext(manager, context)) {
+    auto probe = MakeComPtr<KeyCompositionProbe>(context);
+    HRESULT probe_result = E_FAIL;
+    if (SUCCEEDED(context->RequestEditSession(text_service->GetClientID(),
+                                             probe.get(),
+                                             TF_ES_SYNC | TF_ES_READ,
+                                             &probe_result)) &&
+        SUCCEEDED(probe_result) && probe->owned()) {
+      const auto scope = probe->scope();
+      protected_key_scope = scope == ContextAiScopePolicy::kProtected;
+      const HWND hwnd = ViewWindow(full_context.get());
+      if (!protected_key_scope &&
+          scope != ContextAiScopePolicy::kCompositionOnly &&
+          hwnd == ViewWindow(context) && IsFocusedPlainEditControl(hwnd) &&
+          IsFocusedKeyContext(manager, context)) {
+        split_editor = hwnd;
+      }
+    }
+  }
+  info->context_ai_protected = protected_key_scope;
+  auto updater = MakeComPtr<SurroudingTextUpdater>(
+      full_context, false, include_context_ai && !protected_key_scope,
+      split_editor);
 
   HRESULT edit_session_result = S_OK;
   const HRESULT hr = full_context->RequestEditSession(
@@ -366,6 +505,14 @@ bool TipSurroundingText::Get(TipTextService* text_service, ITfContext* context,
   }
 
   *info = updater->result();
+  info->context_ai_protected |= protected_key_scope;
+  if (split_editor &&
+      (!IsFocusedPlainEditControl(split_editor) ||
+       !IsFocusedKeyContext(manager, context) ||
+       TipTransitoryExtension::AsFullContext(context).get() != full_context.get())) {
+    info->has_context_ai_preceding_text = false;
+    info->context_ai_preceding_text.clear();
+  }
 
   return true;
 }
