@@ -81,6 +81,13 @@ jobs:
           if (!$vs) { throw 'MSVC tools not found' }
           & cmd /d /c ('call "' + (Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat') + '" && cl /nologo /EHsc /W3 /Fe:activate-mozc.exe tools/context-ai-live/activate-mozc.cc /link ole32.lib uuid.lib')
           if ($LASTEXITCODE -ne 0) { throw 'TSF profile probe compilation failed' }
+      - name: Read the installed AI checkbox through Windows accessibility
+        shell: powershell
+        env:
+          MOZC_SMOKE_AI: ${{ matrix.ai }}
+        run: |
+          ./tools/context-ai-live/inspect-config.ps1
+        continue-on-error: true
       - name: Type into Notepad and a local browser form
         shell: pwsh
         run: ./tools/context-ai-live/capture.ps1
