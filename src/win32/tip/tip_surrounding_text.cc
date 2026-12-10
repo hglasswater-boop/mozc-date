@@ -35,6 +35,7 @@
 #include <windows.h>
 
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <vector>
 #include <optional>
@@ -115,6 +116,27 @@ ContextAiScopePolicy ReadContextAiScope(ITfRange* range,
 
 constexpr LONG kContextAiPrefixLimit = 120;
 
+// Only in this synthetic Windows CI branch. The harness must create the marker
+// before a probe. Record fixed categories only (no input, titles, or lengths).
+void TracePrefix(const char* stage) {
+  WCHAR path[MAX_PATH];
+  const DWORD len = ::GetTempPathW(MAX_PATH, path);
+  constexpr WCHAR filename[] = L"mozc-ci-synthetic-prefix-stage.txt";
+  if (!len || len + ARRAYSIZE(filename) > MAX_PATH) return;
+  for (size_t i = 0; i < ARRAYSIZE(filename); ++i) path[len + i] = filename[i];
+  HANDLE file = ::CreateFileW(path, FILE_APPEND_DATA,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE |
+                                  FILE_SHARE_DELETE,
+                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                              nullptr);
+  if (file == INVALID_HANDLE_VALUE) return;
+  DWORD written = 0;
+  ::WriteFile(file, stage, static_cast<DWORD>(std::strlen(stage)), &written,
+              nullptr);
+  ::CloseHandle(file);
+}
+
+
 class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
  public:
   SurroudingTextUpdater(wil::com_ptr_nothrow<ITfContext> context,
@@ -148,13 +170,35 @@ class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
           selection_policy == ContextAiScopePolicy::kProtected ||
           composition_policy == ContextAiScopePolicy::kProtected;
       LONG shifted = 0;
-      if (prefix && CanReadContextAiPrefix(selection_policy, composition_policy) &&
-          SUCCEEDED(prefix->Collapse(edit_cookie, TF_ANCHOR_START)) &&
-          SUCCEEDED(prefix->ShiftStart(edit_cookie, -kContextAiPrefixLimit,
-                                       &shifted, &halt_cond))) {
+      if (!composition) {
+        TracePrefix("no-owned-composition\n");
+      } else if (!prefix) {
+        TracePrefix("no-composition-range\n");
+      } else if (!CanReadContextAiPrefix(selection_policy, composition_policy)) {
+        using Policy = ContextAiScopePolicy;
+        if (result_.context_ai_protected) {
+          TracePrefix("protected\n");
+        } else if (selection_policy == Policy::kCompositionOnly ||
+                   composition_policy == Policy::kCompositionOnly) {
+          TracePrefix("scope-composition-only\n");
+        } else {
+          TracePrefix(prefix && SUCCEEDED(result)
+                          ? "scope-unavailable-with-selection\n"
+                          : "scope-unavailable-without-selection\n");
+        }
+      } else if (FAILED(prefix->Collapse(edit_cookie, TF_ANCHOR_START))) {
+        TracePrefix("collapse-failed\n");
+      } else if (FAILED(prefix->ShiftStart(edit_cookie, -kContextAiPrefixLimit,
+                                           &shifted, &halt_cond))) {
+        TracePrefix("shift-failed\n");
+      } else {
         std::wstring candidate;
-        if (SUCCEEDED(TipRangeUtil::GetText(prefix.get(), edit_cookie, &candidate)) &&
-            candidate.size() <= static_cast<size_t>(kContextAiPrefixLimit)) {
+        if (FAILED(TipRangeUtil::GetText(prefix.get(), edit_cookie, &candidate))) {
+          TracePrefix("get-text-failed\n");
+        } else if (candidate.size() > static_cast<size_t>(kContextAiPrefixLimit)) {
+          TracePrefix("over-limit\n");
+        } else {
+          TracePrefix(candidate.empty() ? "tsf-empty\n" : "tsf-nonempty\n");
           result_.context_ai_preceding_text = std::move(candidate);
           result_.has_context_ai_preceding_text = true;
         }
@@ -345,8 +389,14 @@ bool TipSurroundingText::Get(TipTextService* text_service, ITfContext* context,
   if (full_context == nullptr) {
     // Legacy IMM32-based editors fall into this category.
     // Try to retrieve surrounding text through IMR_DOCUMENTFEED as a fallback.
-    return GetSurroundingTextImm32(
+    const bool captured = GetSurroundingTextImm32(
         context, ReconvertString::RequestType::kDocumentFeed, info);
+    if (include_context_ai) {
+      TracePrefix(!captured ? "legacy-unavailable\n"
+                  : info->preceding_text.empty() ? "legacy-empty\n"
+                                                 : "legacy-nonempty\n");
+    }
+    return captured;
   }
 
   // When RequestEditSession fails, it does not maintain the reference count.
@@ -359,9 +409,11 @@ bool TipSurroundingText::Get(TipTextService* text_service, ITfContext* context,
       text_service->GetClientID(), updater.get(), TF_ES_SYNC | TF_ES_READ,
       &edit_session_result);
   if (FAILED(hr)) {
+    if (include_context_ai) TracePrefix("request-failed\n");
     return false;
   }
   if (FAILED(edit_session_result)) {
+    if (include_context_ai) TracePrefix("edit-session-failed\n");
     return false;
   }
 
