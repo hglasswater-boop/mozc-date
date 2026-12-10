@@ -51,6 +51,7 @@ $cases = @(
   @{Target='msedge'; Name='browser-editor-prefix'; Body=$editor; Keys='tateru'},
   @{Target='msedge'; Name='browser-composition-only'; Body=''; Keys='iewotateru'}
 )
+$trace = Join-Path ([System.IO.Path]::GetTempPath()) 'mozc-ci-synthetic-prefix-stage.txt'
 $results = @()
 foreach ($case in $cases) {
   $name = $case.Name
@@ -76,8 +77,17 @@ foreach ($case in $cases) {
     Press-Key 0xF2
     Assert-Target $case.Target
     Type-Romaji $case.Keys
-    Press-Key 0x20
-    Start-Sleep -Milliseconds 700
+    [System.IO.File]::WriteAllText($trace, '')
+    try {
+      Press-Key 0x20
+      Start-Sleep -Milliseconds 700
+      $stages = @(Get-Content -LiteralPath $trace | Where-Object { $_ })
+      if (!$stages.Count) { throw 'First Space did not capture a TIP prefix stage' }
+      Write-Host ("${name}: " + ($stages -join ', '))
+      $stages | Set-Content (Join-Path $evidence "$name-stage.txt") -Encoding ascii
+    } finally {
+      Remove-Item -LiteralPath $trace -Force -ErrorAction SilentlyContinue
+    }
     Assert-Target $case.Target
     Save-Evidence "$name-first-space"
     Press-Key 0x20
