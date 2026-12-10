@@ -48,7 +48,8 @@ $editor = '庭に新しい物置が要る。反対側にも'
 $cases = @(
   @{Target='notepad'; Name='notepad-editor-prefix'; Body=$editor; Keys='tateru'},
   @{Target='notepad'; Name='notepad-composition-only'; Body=''; Keys='iewotateru'},
-  @{Target='msedge'; Name='browser-editor-prefix'; Body=$editor; Keys='tateru'}
+  @{Target='msedge'; Name='browser-editor-prefix'; Body=$editor; Keys='tateru'},
+  @{Target='msedge'; Name='browser-composition-only'; Body=''; Keys='iewotateru'}
 )
 $results = @()
 foreach ($case in $cases) {
