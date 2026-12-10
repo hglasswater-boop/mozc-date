@@ -9,6 +9,21 @@ using System.Runtime.InteropServices;
 public static class ImeInput {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [StructLayout(LayoutKind.Sequential)]
+  public struct GuiThreadInfo {
+    public uint cbSize, flags;
+    public IntPtr active, focus, capture, menu, moveSize, caret;
+    public int left, top, right, bottom;
+  }
+  [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint threadId, ref GuiThreadInfo info);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern uint RealGetWindowClass(IntPtr hwnd, System.Text.StringBuilder name, uint count);
+  public static string FocusClass() {
+    GuiThreadInfo gi = new GuiThreadInfo();
+    gi.cbSize = (uint)Marshal.SizeOf(typeof(GuiThreadInfo));
+    if (!GetGUIThreadInfo(0, ref gi) || gi.focus == IntPtr.Zero) return "unavailable";
+    var name = new System.Text.StringBuilder(64);
+    return RealGetWindowClass(gi.focus, name, 64) != 0 ? name.ToString() : "unavailable";
+  }
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
 }
 '@
@@ -86,6 +101,7 @@ foreach ($case in $cases) {
     Press-Key 0x20
     Start-Sleep -Milliseconds 750
     Assert-Target $case.Target
+    Write-Host ("Focused control: " + [ImeInput]::FocusClass())
     Save-Evidence "$name-first-space"
     Press-Key 0x0D
     Set-Clipboard -Value 'mozc-ci-clipboard-sentinel'
@@ -93,7 +109,7 @@ foreach ($case in $cases) {
     [System.Windows.Forms.SendKeys]::SendWait('^c')
     Start-Sleep -Milliseconds 150
     Assert-Target $case.Target
-    $actual = (Get-Clipboard -Raw).TrimEnd("`r", "`n")
+    $actual = ([string](Get-Clipboard -Raw)).TrimEnd([char[]]@([char]13, [char]10))
     if ($case.Name -eq 'browser-prefix') {
       [System.Windows.Forms.SendKeys]::SendWait('^{END}')
     }
