@@ -118,22 +118,23 @@ constexpr LONG kContextAiPrefixLimit = 120;
 
 // Only in this synthetic Windows CI branch. The harness must create the marker
 // before a probe. Record fixed categories only (no input, titles, or lengths).
-void TracePrefix(const char* stage) {
+bool TracePrefix(const char* stage) {
   WCHAR path[MAX_PATH];
   const DWORD len = ::GetTempPathW(MAX_PATH, path);
   constexpr WCHAR filename[] = L"mozc-ci-synthetic-prefix-stage.txt";
-  if (!len || len + ARRAYSIZE(filename) > MAX_PATH) return;
+  if (!len || len + ARRAYSIZE(filename) > MAX_PATH) return false;
   for (size_t i = 0; i < ARRAYSIZE(filename); ++i) path[len + i] = filename[i];
   HANDLE file = ::CreateFileW(path, FILE_APPEND_DATA,
                               FILE_SHARE_READ | FILE_SHARE_WRITE |
                                   FILE_SHARE_DELETE,
                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
                               nullptr);
-  if (file == INVALID_HANDLE_VALUE) return;
+  if (file == INVALID_HANDLE_VALUE) return false;
   DWORD written = 0;
-  ::WriteFile(file, stage, static_cast<DWORD>(std::strlen(stage)), &written,
-              nullptr);
+  const auto size = static_cast<DWORD>(std::strlen(stage));
+  const BOOL success = ::WriteFile(file, stage, size, &written, nullptr);
   ::CloseHandle(file);
+  return success && written == size;
 }
 
 
@@ -146,10 +147,10 @@ class OriginalContextProbe final : public TipComImplements<ITfEditSession> {
         TipCompositionUtil::GetCompositionView(context_, cookie);
     wil::com_ptr_nothrow<ITfRange> owned;
     if (composition && SUCCEEDED(composition->GetRange(&owned)) && owned) {
-      TracePrefix("original-owned-range\\n");
+      TracePrefix("original-owned-range\n");
     } else {
       TracePrefix(composition ? "original-no-range\\n"
-                              : "original-no-owned-composition\\n");
+                              : "original-no-owned-composition\n");
     }
     return S_OK;
   }
@@ -160,18 +161,50 @@ void TraceSelectionForPrefix(ITfRange* range, TfEditCookie cookie,
                              ContextAiScopePolicy policy) {
   using Policy = ContextAiScopePolicy;
   switch (policy) {
-    case Policy::kDefault: TracePrefix("full-scope-default\\n"); break;
-    case Policy::kProtected: TracePrefix("full-scope-protected\\n"); break;
-    case Policy::kPlainText: TracePrefix("full-scope-plain-text\\n"); break;
-    case Policy::kCompositionOnly: TracePrefix("full-scope-composition-only\\n"); break;
-    case Policy::kUnavailable: TracePrefix("full-scope-unavailable\\n"); break;
+    case Policy::kDefault: TracePrefix("full-scope-default\n"); break;
+    case Policy::kProtected: TracePrefix("full-scope-protected\n"); break;
+    case Policy::kPlainText: TracePrefix("full-scope-plain-text\n"); break;
+    case Policy::kCompositionOnly: TracePrefix("full-scope-composition-only\n"); break;
+    case Policy::kUnavailable: TracePrefix("full-scope-unavailable\n"); break;
   }
   BOOL empty = FALSE;
   if (range == nullptr || FAILED(range->IsEmpty(cookie, &empty))) {
-    TracePrefix("full-selection-unavailable\\n");
+    TracePrefix("full-selection-unavailable\n");
   } else {
     TracePrefix(empty ? "full-selection-collapsed\\n"
-                      : "full-selection-not-collapsed\\n");
+                      : "full-selection-not-collapsed\n");
+  }
+}
+
+// CI only: recognize a synthetic fixture, not arbitrary editor contents.
+void TraceSyntheticBoundary(ITfRange* anchor, TfEditCookie cookie,
+                            bool from_query) {
+  wil::com_ptr_nothrow<ITfRange> before;
+  wil::com_ptr_nothrow<ITfRange> after;
+  LONG moved = 0;
+  const TF_HALTCOND halt = {nullptr, TF_ANCHOR_START, TF_HF_OBJECT};
+  std::wstring prefix, suffix;
+  if (!anchor || FAILED(anchor->Clone(&before)) ||
+      FAILED(anchor->Clone(&after)) || !before || !after ||
+      FAILED(before->Collapse(cookie, TF_ANCHOR_START)) ||
+      FAILED(after->Collapse(cookie, TF_ANCHOR_START)) ||
+      FAILED(before->ShiftStart(cookie, -12, &moved, &halt)) ||
+      FAILED(after->ShiftEnd(cookie, 8, &moved, &halt)) ||
+      FAILED(TipRangeUtil::GetText(before.get(), cookie, &prefix)) ||
+      FAILED(TipRangeUtil::GetText(after.get(), cookie, &suffix))) {
+    TracePrefix(from_query ? "query-unavailable\n" : "selection-unavailable\n");
+    return;
+  }
+  const bool known_prefix = prefix.ends_with(L"\u53CD\u5BFE\u5074\u306B\u3082");
+  const bool known_suffix = suffix.starts_with(L"\u5F8C\u7D9A");
+  if (known_prefix && known_suffix) {
+    TracePrefix(from_query ? "query-fixture-middle\n" : "selection-fixture-middle\n");
+  } else if (known_prefix && suffix.empty()) {
+    TracePrefix(from_query ? "query-fixture-end\n" : "selection-fixture-end\n");
+  } else if (prefix.empty() && suffix.empty()) {
+    TracePrefix(from_query ? "query-empty\n" : "selection-empty\n");
+  } else {
+    TracePrefix(from_query ? "query-other\n" : "selection-other\n");
   }
 }
 
@@ -210,7 +243,32 @@ class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
       LONG shifted = 0;
       if (!composition) {
         TraceSelectionForPrefix(selected_range.get(), edit_cookie, selection_policy);
-        TracePrefix("no-owned-composition\n");
+        const bool synthetic = TracePrefix("no-owned-composition\n");
+        BOOL collapsed = FALSE;
+        using Policy = ContextAiScopePolicy;
+        if (synthetic && selected_range &&
+            (selection_policy == Policy::kDefault ||
+             selection_policy == Policy::kPlainText) &&
+            SUCCEEDED(selected_range->IsEmpty(edit_cookie, &collapsed)) &&
+            collapsed) {
+          TraceSyntheticBoundary(selected_range.get(), edit_cookie, false);
+          auto inserter = ComQuery<ITfInsertAtSelection>(context_.get());
+          wil::com_ptr_nothrow<ITfRange> insertion;
+          if (!inserter ||
+              FAILED(inserter->InsertTextAtSelection(
+                  edit_cookie, TF_IAS_QUERYONLY, L"", 0, &insertion))) {
+            TracePrefix("query-unavailable\n");
+          } else {
+            const auto query_policy =
+                ReadContextAiScope(insertion.get(), edit_cookie);
+            if (query_policy == Policy::kDefault ||
+                query_policy == Policy::kPlainText) {
+              TraceSyntheticBoundary(insertion.get(), edit_cookie, true);
+            } else {
+              TracePrefix("query-scope-excluded\n");
+            }
+          }
+        }
       } else if (!prefix) {
         TracePrefix("no-composition-range\n");
       } else if (!CanReadContextAiPrefix(selection_policy, composition_policy)) {
@@ -443,16 +501,16 @@ bool TipSurroundingText::Get(TipTextService* text_service, ITfContext* context,
   // per object.
   if (include_context_ai) {
     if (full_context.get() == context) {
-      TracePrefix("same-key-and-full-context\\n");
+      TracePrefix("same-key-and-full-context\n");
     } else {
-      TracePrefix("distinct-key-and-full-contexts\\n");
+      TracePrefix("distinct-key-and-full-contexts\n");
       auto probe = MakeComPtr<OriginalContextProbe>(context);
       HRESULT probe_result = E_FAIL;
       const HRESULT probe_hr = context->RequestEditSession(
           text_service->GetClientID(), probe.get(), TF_ES_SYNC | TF_ES_READ,
           &probe_result);
       if (FAILED(probe_hr) || FAILED(probe_result)) {
-        TracePrefix("original-request-failed\\n");
+        TracePrefix("original-request-failed\n");
       }
     }
   }

@@ -47,6 +47,7 @@ function Activate-Mozc {
 $editor = '庭に新しい物置が要る。反対側にも'
 $cases = @(
   @{Target='notepad'; Name='notepad-editor-prefix'; Body=$editor; Keys='tateru'},
+  @{Target='notepad'; Name='notepad-editor-middle'; Body=($editor + '後続'); Keys='tateru'; Left=2},
   @{Target='notepad'; Name='notepad-composition-only'; Body=''; Keys='iewotateru'},
   @{Target='msedge'; Name='browser-editor-prefix'; Body=$editor; Keys='tateru'},
   @{Target='msedge'; Name='browser-composition-only'; Body=''; Keys='iewotateru'}
@@ -74,6 +75,7 @@ foreach ($case in $cases) {
     Activate-Mozc
     Assert-Target $case.Target
     [System.Windows.Forms.SendKeys]::SendWait('^{END}')
+    if ($case.Left) { for ($i=0; $i -lt $case.Left; $i++) { Press-Key 0x25 } }
     Press-Key 0xF2
     Assert-Target $case.Target
     Type-Romaji $case.Keys
