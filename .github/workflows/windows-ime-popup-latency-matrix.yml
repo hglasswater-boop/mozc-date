@@ -1,0 +1,49 @@
+name: Windows candidate-popup timing matrix (test only)
+on:
+  push:
+    branches: [experiment/popup-latency-matrix-v107]
+permissions:
+  contents: read
+jobs:
+  measure:
+    if: github.repository == 'hglasswater-boop/mozc-date'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install pinned stable baseline v1.0.7.0
+        shell: pwsh
+        run: |
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 --output baseline.msi https://github.com/hglasswater-boop/mozc-date/releases/download/v1.0.7.0/Mozc64_x64-v1.0.7.0.msi
+          if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+          if ((Get-FileHash baseline.msi -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd3f55c47fb46010109d1de4f3e20a9200655121a9a06c5d9a1b83c08ff1a2d06') { throw 'Baseline hash mismatch' }
+          $p = Start-Process msiexec.exe -ArgumentList @('/i', (Join-Path $PWD 'baseline.msi'), '/qn', '/norestart') -Wait -PassThru
+          if ($p.ExitCode -notin @(0,3010)) { throw "Install failed: $($p.ExitCode)" }
+      - name: Prepare the Japanese Mozc input method
+        shell: pwsh
+        run: |
+          $tip = '0411:{10A67BC8-22FA-4A59-90DC-2546652C56BF}{186F700C-71CF-43FE-A00E-AACB1D9E6D3D}'
+          $list = New-WinUserLanguageList ja-JP
+          $list[0].InputMethodTips.Clear()
+          $list[0].InputMethodTips.Add($tip)
+          Set-WinUserLanguageList $list -Force
+          Set-WinDefaultInputMethodOverride -InputTip $tip
+          Start-Process "$env:WINDIR\System32\ctfmon.exe"
+          $vswhere = Join-Path "${env:ProgramFiles(x86)}" 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC tools not found' }
+          & cmd /d /c ('call "' + (Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat') + '" && cl /nologo /EHsc /W3 /Fe:activate-mozc.exe tools/context-ai-live/activate-mozc.cc /link ole32.lib uuid.lib')
+          if ($LASTEXITCODE -ne 0) { throw 'TSF profile probe compilation failed' }
+      - name: Measure first and warm conversions on one runner
+        shell: pwsh
+        run: pwsh -NoProfile -Sta -File tools/context-ai-live/popup-latency-matrix.ps1
+      - name: Upload synthetic timings and candidate-state screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mozc-popup-latency-matrix
+          path: ime-evidence/
+          if-no-files-found: error
+          retention-days: 3
