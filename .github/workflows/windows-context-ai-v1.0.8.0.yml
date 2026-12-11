@@ -258,7 +258,7 @@ jobs:
         shell: powershell
         run: |
           ./tools/context-ai-live/inspect-config.ps1
-      - name: Set a 250 ms wait on the isolated Windows test runner
+      - name: Set a 500 ms wait on the isolated Windows test runner
         shell: pwsh
         run: |
           Get-Process -Name mozc_server -ErrorAction SilentlyContinue | Stop-Process -Force
