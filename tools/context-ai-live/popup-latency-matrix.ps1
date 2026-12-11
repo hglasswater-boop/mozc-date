@@ -108,18 +108,15 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     $env:GITHUB_REF -ne 'refs/heads/experiment/popup-latency-matrix-v107') { throw 'Isolated Windows CI only' }
 $out = (New-Item -ItemType Directory -Path ime-evidence -Force).FullName
 $rows = [Collections.Generic.List[object]]::new()
-$cfg = Join-Path $env:LOCALAPPDATA 'Mozc/config1.db'
-New-Item -ItemType Directory -Path (Split-Path $cfg) -Force | Out-Null
-if ((Test-Path $cfg) -and (Get-Item $cfg).Length -ne 0) { throw 'Expected fresh disposable profile' }
 $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | Select-Object -Unique
 $servers = @($roots | ForEach-Object { Join-Path $_ 'Mozc/mozc_server.exe' } | Where-Object { Test-Path $_ })
 if ($servers.Count -ne 1 -or (Get-Item $servers[0]).VersionInfo.FileVersion -ne '101.0.7.0') { throw 'Wrong baseline version' }
 $edge = Join-Path "${env:ProgramFiles(x86)}" 'Microsoft/Edge/Application/msedge.exe'
 $variants = @(
-  @{Name='off'; Hex='d01900'},
-  @{Name='150'; Hex='d01901e0199601'},
-  @{Name='200'; Hex='d01901e019c801'},
-  @{Name='250'; Hex='d01901e019fa01'}
+  @{Name='off'},
+  @{Name='150'},
+  @{Name='200'},
+  @{Name='250'}
 )
 try {
   foreach ($target in @('notepad','msedge')) {
@@ -128,8 +125,7 @@ try {
       $variant = $variants[$v]
       Get-Process -Name notepad,msedge,mozc_server,mozc_renderer -ErrorAction SilentlyContinue | Stop-Process -Force
       Start-Sleep -Milliseconds 500
-      [IO.File]::WriteAllBytes($cfg,[Convert]::FromHexString($variant.Hex))
-      if ([Convert]::ToHexString([IO.File]::ReadAllBytes($cfg)) -ine $variant.Hex) { throw 'Could not verify CI profile bytes' }
+      & "$PSScriptRoot/set-ci-context-profile.ps1" -Mode $variant.Name
       $path = Join-Path $env:RUNNER_TEMP ('popup-' + $target + '-' + $variant.Name)
       if ($target -eq 'notepad') {
         [IO.File]::WriteAllText("$path.txt", '')
