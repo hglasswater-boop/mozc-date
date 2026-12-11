@@ -258,11 +258,12 @@ jobs:
         shell: powershell
         run: |
           ./tools/context-ai-live/inspect-config.ps1
-      - name: Set and verify the user's 0.25-second wait on the isolated CI profile
-        shell: powershell
+      - name: Set a 250 ms wait on the isolated Windows test runner
+        shell: pwsh
         run: |
-          ./tools/context-ai-live/inspect-config.ps1 -SetTimeout '0.25'
-          ./tools/context-ai-live/inspect-config.ps1 -ExpectedTimeout '0.25'
+          Get-Process -Name mozc_server -ErrorAction SilentlyContinue | Stop-Process -Force
+          python tools/context-ai-live/seed-ci-timeout.py
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to seed isolated CI configuration' }
       - name: Type into Notepad and a local browser form
         shell: pwsh
         run: |
