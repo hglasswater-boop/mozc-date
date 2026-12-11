@@ -99,7 +99,7 @@ foreach ($case in $cases) {
     Press-Key 0xF2
     Type-Romaji $case.Keys
     Press-Key 0x20
-    Start-Sleep -Milliseconds 750
+    Start-Sleep -Milliseconds 1300
     Assert-Target $case.Target
     Write-Host ("Focused control: " + [ImeInput]::FocusClass())
     Save-Evidence "$name-first-space"

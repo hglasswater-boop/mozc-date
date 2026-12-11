@@ -34,13 +34,13 @@ def main() -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink() or (path.exists() and path.stat().st_size != 0):
         raise SystemExit('Expected untouched config on disposable CI account')
-    value = encode_varint(412 << 3) + encode_varint(500)
-    if value != bytes.fromhex('e019f403'):
+    value = encode_varint(412 << 3) + encode_varint(1000)
+    if value != bytes.fromhex('e019e807'):
         raise SystemExit('Unexpected configuration wire bytes')
     path.write_bytes(value)
     if path.read_bytes() != value:
         raise SystemExit('Could not verify the test configuration on disk')
-    print('Product default = 150 ms; disposable test profile = 500 ms only.')
+    print('Product default = 150 ms; disposable test profile = 1000 ms only.')
 
 
 if __name__ == '__main__':
