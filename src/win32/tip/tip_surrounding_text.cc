@@ -35,6 +35,7 @@
 #include <windows.h>
 
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <vector>
 #include <optional>
@@ -115,6 +116,24 @@ ContextAiScopePolicy ReadContextAiScope(ITfRange* range,
 
 constexpr LONG kContextAiPrefixLimit = 120;
 
+
+void TraceSplitFixture(const char* fixed) {
+  WCHAR path[MAX_PATH];
+  constexpr WCHAR name[] = L"mozc-ci-split-context-guard.txt";
+  const DWORD len = ::GetTempPathW(MAX_PATH, path);
+  if (!len || len + ARRAYSIZE(name) > MAX_PATH) return;
+  for (size_t i = 0; i < ARRAYSIZE(name); ++i) path[len + i] = name[i];
+  HANDLE file = ::CreateFileW(path, FILE_APPEND_DATA,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return;
+  DWORD written = 0;
+  ::WriteFile(file, fixed, static_cast<DWORD>(std::strlen(fixed)), &written,
+              nullptr);
+  ::WriteFile(file, "\n", 1, &written, nullptr);
+  ::CloseHandle(file);
+}
+
 bool IsFocusedKeyContext(ITfThreadMgr* manager, ITfContext* original) {
   wil::com_ptr_nothrow<ITfDocumentMgr> document;
   wil::com_ptr_nothrow<ITfContext> top;
@@ -137,6 +156,7 @@ HWND ViewWindow(ITfContext* context) {
 // Only the edit control which owns keyboard focus may use a split TSF
 // context. Never accept a top-level window shared by multiple fields.
 bool IsFocusedPlainEditControl(HWND hwnd) {
+  if (hwnd) TraceSplitFixture(hwnd == ::GetFocus() ? "hwnd-focus-match" : "hwnd-focus-different");
   if (!hwnd || hwnd != ::GetFocus() ||
       ::GetWindowThreadProcessId(hwnd, nullptr) != ::GetCurrentThreadId()) {
     return false;
@@ -145,12 +165,15 @@ bool IsFocusedPlainEditControl(HWND hwnd) {
   const UINT n = ::RealGetWindowClassW(hwnd, name, ARRAYSIZE(name));
   if (n == 0 || n >= ARRAYSIZE(name) - 1) return false;
   const std::wstring_view klass(name, n);
+  TraceSplitFixture(klass == L"Edit" ? "native-edit" : "non-edit-class");
   if (klass != L"Edit" && klass != L"RichEdit20W" &&
       klass != L"RICHEDIT50W" && klass != L"RichEditD2DPT") {
     return false;
   }
   const LONG_PTR style = ::GetWindowLongPtrW(hwnd, GWL_STYLE);
   constexpr LONG_PTR kRequired = WS_CHILD | ES_MULTILINE;
+  TraceSplitFixture((style & kRequired) == kRequired &&
+        (style & (ES_PASSWORD | ES_READONLY)) == 0 ? "style-eligible" : "style-ineligible");
   if ((style & kRequired) != kRequired ||
       (style & (ES_PASSWORD | ES_READONLY)) != 0) {
     return false;
@@ -187,30 +210,42 @@ wil::com_ptr_nothrow<ITfRange> VerifiedEditorAnchor(
     ITfContext* context, TfEditCookie cookie, ITfRange* selection,
     ContextAiScopePolicy selection_scope, bool* protected_scope) {
   using Policy = ContextAiScopePolicy;
+  TraceSplitFixture(selection ? "editor-selection-present" : "editor-selection-absent");
+  TraceSplitFixture(selection_scope == Policy::kDefault ? "editor-scope-default" :
+                    selection_scope == Policy::kPlainText ? "editor-scope-plain" : "editor-scope-excluded");
   if (!selection || (selection_scope != Policy::kDefault &&
                      selection_scope != Policy::kPlainText)) {
     return nullptr;
   }
   BOOL empty = FALSE;
-  if (FAILED(selection->IsEmpty(cookie, &empty)) || !empty) return nullptr;
+  if (FAILED(selection->IsEmpty(cookie, &empty)) || !empty) {
+    TraceSplitFixture("selection-not-collapsed");
+    return nullptr;
+  }
 
   auto inserter = ComQuery<ITfInsertAtSelection>(context);
   wil::com_ptr_nothrow<ITfRange> insertion;
   if (!inserter || FAILED(inserter->InsertTextAtSelection(
                        cookie, TF_IAS_QUERYONLY, L"", 0, &insertion)) ||
       !insertion) {
+    TraceSplitFixture("query-failed");
     return nullptr;
   }
   const auto scope = ReadContextAiScope(insertion.get(), cookie);
   if (scope == Policy::kProtected) *protected_scope = true;
-  if (scope != Policy::kDefault && scope != Policy::kPlainText) return nullptr;
+  if (scope != Policy::kDefault && scope != Policy::kPlainText) {
+    TraceSplitFixture("query-scope-excluded");
+    return nullptr;
+  }
   LONG order = 0;
   empty = FALSE;
   if (FAILED(insertion->IsEmpty(cookie, &empty)) || !empty ||
       FAILED(insertion->CompareStart(cookie, selection, TF_ANCHOR_START,
                                     &order)) || order != 0) {
+    TraceSplitFixture("query-boundary-mismatch");
     return nullptr;
   }
+  TraceSplitFixture("query-anchor-verified");
   return insertion;
 }
 
@@ -267,6 +302,14 @@ class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
         std::wstring candidate;
         if (SUCCEEDED(TipRangeUtil::GetText(prefix.get(), edit_cookie, &candidate)) &&
             candidate.size() <= static_cast<size_t>(kContextAiPrefixLimit)) {
+          if (verified_split_anchor) {
+            constexpr std::wstring_view kFixture =
+                L"\u53CD\u5BFE\u5074\u306B\u3082";
+            TraceSplitFixture(candidate.ends_with(kFixture)
+                                  ? "split-prefix-is-fixture"
+                                  : candidate.empty() ? "split-prefix-empty" :
+                                                        "split-prefix-other");
+          }
           result_.context_ai_preceding_text = std::move(candidate);
           result_.has_context_ai_preceding_text = true;
         }
@@ -469,21 +512,43 @@ bool TipSurroundingText::Get(TipTextService* text_service, ITfContext* context,
   HWND split_editor = nullptr;
   bool protected_key_scope = false;
   auto* manager = text_service->GetThreadManager();
+  if (include_context_ai) {
+    TraceSplitFixture(split ? "split-context" : "same-context");
+    if (split) {
+      TraceSplitFixture(IsFocusedKeyContext(manager, context)
+                            ? "key-context-focused" : "key-context-not-top");
+      const HWND key = ViewWindow(context);
+      const HWND editor = ViewWindow(full_context.get());
+      TraceSplitFixture(key ? (key == ::GetFocus() ? "key-hwnd-focused" : "key-hwnd-different")
+                            : "key-hwnd-absent");
+      TraceSplitFixture(editor ? (editor == ::GetFocus() ? "editor-hwnd-focused" : "editor-hwnd-different")
+                               : "editor-hwnd-absent");
+      // Collect independent fixture checks even when an earlier guard blocks.
+      const bool ignored = IsFocusedPlainEditControl(editor);
+      (void)ignored;
+    }
+  }
   if (include_context_ai && split && IsFocusedKeyContext(manager, context)) {
     auto probe = MakeComPtr<KeyCompositionProbe>(context);
     HRESULT probe_result = E_FAIL;
-    if (SUCCEEDED(context->RequestEditSession(text_service->GetClientID(),
+    const HRESULT lock = context->RequestEditSession(text_service->GetClientID(),
                                              probe.get(),
                                              TF_ES_SYNC | TF_ES_READ,
-                                             &probe_result)) &&
+                                             &probe_result);
+    TraceSplitFixture(FAILED(lock) || FAILED(probe_result) ? "key-edit-lock-failed" :
+                      probe->owned() ? "key-composition-owned" : "key-composition-absent");
+    if (SUCCEEDED(lock) &&
         SUCCEEDED(probe_result) && probe->owned()) {
       const auto scope = probe->scope();
       protected_key_scope = scope == ContextAiScopePolicy::kProtected;
+      TraceSplitFixture(protected_key_scope ? "key-scope-protected" :
+                        scope == ContextAiScopePolicy::kCompositionOnly ? "key-scope-composition-only" : "key-scope-other");
       const HWND hwnd = ViewWindow(full_context.get());
       if (!protected_key_scope &&
           scope != ContextAiScopePolicy::kCompositionOnly &&
           hwnd == ViewWindow(context) && IsFocusedPlainEditControl(hwnd) &&
           IsFocusedKeyContext(manager, context)) {
+        TraceSplitFixture("split-editor-accepted");
         split_editor = hwnd;
       }
     }
@@ -510,6 +575,7 @@ bool TipSurroundingText::Get(TipTextService* text_service, ITfContext* context,
       (!IsFocusedPlainEditControl(split_editor) ||
        !IsFocusedKeyContext(manager, context) ||
        TipTransitoryExtension::AsFullContext(context).get() != full_context.get())) {
+    TraceSplitFixture("post-read-focus-rejected");
     info->has_context_ai_preceding_text = false;
     info->context_ai_preceding_text.clear();
   }

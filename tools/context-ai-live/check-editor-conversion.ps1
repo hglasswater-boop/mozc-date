@@ -98,8 +98,22 @@ foreach ($case in $cases) {
     if ($case.Left) { for ($i=0; $i -lt $case.Left; $i++) { Press-Key 0x25 } }
     Press-Key 0xF2
     Type-Romaji $case.Keys
-    Press-Key 0x20
-    Start-Sleep -Milliseconds 750
+    $trace = Join-Path ([IO.Path]::GetTempPath()) 'mozc-ci-split-context-guard.txt'
+    [IO.File]::WriteAllText($trace, '')
+    try {
+      Press-Key 0x20
+      Start-Sleep -Milliseconds 750
+      $stages = @(Get-Content -LiteralPath $trace)
+      Write-Host ("${name}: guards: " + ($stages -join ', '))
+      $stages | Set-Content (Join-Path $evidence "$name-guards.txt")
+      $modules = @(Get-Process $case.Target -ErrorAction SilentlyContinue |
+        ForEach-Object { $_.Modules } | Where-Object { $_.ModuleName -like 'mozc*' } |
+        ForEach-Object { "$($_.ModuleName)=$($_.FileVersionInfo.FileVersion)" } | Sort-Object -Unique)
+      Write-Host ("${name}: loaded modules: " + ($modules -join ', '))
+      if (!$stages.Count) { throw 'No TIP guard evidence from first Space' }
+    } finally {
+      Remove-Item -LiteralPath $trace -Force -ErrorAction SilentlyContinue
+    }
     Assert-Target $case.Target
     Write-Host ("Focused control: " + [ImeInput]::FocusClass())
     Save-Evidence "$name-first-space"
