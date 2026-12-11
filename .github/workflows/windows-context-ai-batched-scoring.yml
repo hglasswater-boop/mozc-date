@@ -2,13 +2,14 @@ name: Compare batched AI inference on Windows
 on:
   push:
     branches: [experiment/context-ai-batched-scoring]
+    paths: ['.github/workflows/windows-context-ai-batched-scoring.yml', 'tools/context-ai-live/**', 'tools/context-ai-native/**']
 permissions:
   contents: read
 jobs:
   native:
     if: github.repository == 'hglasswater-boop/mozc-date'
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -47,3 +48,28 @@ jobs:
           if ((Get-FileHash $model -Algorithm SHA256).Hash.ToLowerInvariant() -ne '29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673') { throw 'Installed model hash mismatch' }
           python -X utf8 tools/context-ai-native/benchmark_rank_windows.py $old[0].FullName native-build/Release/mozc_date_context_ai.dll $model
           if ($LASTEXITCODE -ne 0) { throw 'Native ranking or timing test failed' }
+      - name: Prepare the Japanese Mozc input method
+        shell: pwsh
+        run: |
+          $tip = '0411:{10A67BC8-22FA-4A59-90DC-2546652C56BF}{186F700C-71CF-43FE-A00E-AACB1D9E6D3D}'
+          $list = New-WinUserLanguageList ja-JP
+          $list[0].InputMethodTips.Clear()
+          $list[0].InputMethodTips.Add($tip)
+          Set-WinUserLanguageList $list -Force
+          Set-WinDefaultInputMethodOverride -InputTip $tip
+          Start-Process "$env:WINDIR\System32\ctfmon.exe"
+          $vswhere = Join-Path "${env:ProgramFiles(x86)}" 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC tools not found' }
+          & cmd /d /c ('call "' + (Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat') + '" && cl /nologo /EHsc /W3 /Fe:activate-mozc.exe tools/context-ai-live/activate-mozc.cc /link ole32.lib uuid.lib')
+          if ($LASTEXITCODE -ne 0) { throw 'TSF profile probe compilation failed' }
+      - name: Measure candidate popup with AI on in both arms
+        shell: pwsh
+        run: pwsh -NoProfile -Sta -File tools/context-ai-live/compare-installed-popup.ps1 -TrialDll native-build/Release/mozc_date_context_ai.dll
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: context-ai-popup-comparison
+          path: ime-evidence/
+          if-no-files-found: ignore
+          retention-days: 3
