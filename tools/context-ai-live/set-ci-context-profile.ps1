@@ -28,71 +28,12 @@ function Get-Nodes($el) {
   foreach ($n in $el.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)) { $n }
 }
 function Get-Controls($win) {
-  $ns = @(Get-Nodes $win)
+  $ns = @(Get-Nodes $win | Where-Object { !$_.Current.IsOffscreen })
   $box = @($ns | Where-Object { $_.Current.Name -match '文脈.*AI変換' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::CheckBox })
   $wait = @($ns | Where-Object { $_.Current.Name -match '結果を待つ' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::CheckBox })
-  $ok = @($ns | Where-Object { $_.Current.Name.Trim().Replace('&','') -in @('OK','確定') -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button })
+  $ok = @($ns | Where-Object { $_.Current.Name.Trim() -in @('OK','確定') -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button })
   $ed = @($ns | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and $_.Current.IsEnabled })
-  if ($box.Count -ne 1 -or $wait.Count -ne 1 -or $ok.Count -ne 1) { throw "Unexpected settings controls: AI=$($box.Count), wait=$($wait.Count), save=$($ok.Count)" }
-  @{AI=$box[0]; Wait=$wait[0]; OK=$ok[0]; Edits=$ed}
-}
-function Ensure-Toggle($e,[bool]$on,[bool]$apply) {
-  $q = $e.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-  $wanted = if ($on) {'On'} else {'Off'}
-  if ($apply -and "$($q.Current.ToggleState)" -ne $wanted) {
-    $q.Toggle()
-    Start-Sleep -Milliseconds 250
-  }
-  if ("$($q.Current.ToggleState)" -ne $wanted) { throw "AI setting UI did not reflect $wanted" }
-}
-function Read-Spin($controls) {
-  $spinCandidates = @(foreach ($ed in $controls.Edits) {
-    $vp = $null
-    if ($ed.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$vp)) {
-      $val = $vp.Current.Value
-      if ($val -match '^\s*(\d[.,]\d\d)\s*(?:秒|s)?\s*$') {
-        @{Edit=$ed; Text=$Matches[1].Replace(',','.'); Pattern=$vp}
-      }
-    }
-  })
-  if ($spinCandidates.Count -ne 1) { throw "Timeout edit not uniquely identified on conversion tab: $($spinCandidates.Count)" }
-  $spinCandidates[0]
-}
-foreach ($apply in @($true,$false)) {
-  $settings = Open-ConversionSettings
-  try {
-    $controls = Get-Controls $settings.Window
-    Ensure-Toggle $controls.AI ($Mode -ne 'off') $apply
-    if ($Mode -ne 'off') {
-      Ensure-Toggle $controls.Wait $true $apply
-      $wanted = ([int]$Mode / 1000.0).ToString('F2',[Globalization.CultureInfo]::InvariantCulture)
-      $spin = Read-Spin (Get-Controls $settings.Window)
-      if ($apply -and $spin.Text -ne $wanted) {
-        $spin.Edit.SetFocus()
-        [System.Windows.Forms.SendKeys]::SendWait('^a')
-        [System.Windows.Forms.SendKeys]::SendWait($wanted)
-        [System.Windows.Forms.SendKeys]::SendWait('{TAB}')
-        Start-Sleep -Milliseconds 250
-      }
-      if ((Read-Spin (Get-Controls $settings.Window)).Text -cne $wanted) { throw "Timeout did not display $wanted seconds" }
-    }
-    if ($apply) {
-      $controls.OK.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-      if (!$settings.Process.WaitForExit(6000)) { throw 'Settings did not close after save' }
-    } else {
-      Write-Host "Configuration independently reopened and verified: $Mode"
-    }
-  } finally {
-    $settings.Process.Refresh()
-    if (!$settings.Process.HasExited) {
-      [void]$settings.Process.CloseMainWindow()
-      if (!$settings.Process.WaitForExit(5000)) { throw 'Settings window did not close' }
-    }
-  }
-}
- -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button })
-  $ed = @($ns | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and $_.Current.IsEnabled })
-  if ($box.Count -ne 1 -or $wait.Count -ne 1 -or $ok.Count -ne 1) { throw 'Unexpected conversion settings controls' }
+  if ($box.Count -ne 1 -or $wait.Count -ne 1 -or $ok.Count -ne 1) { throw "Unexpected settings controls: AI=$($box.Count) Wait=$($wait.Count) OK=$($ok.Count) Edits=$($ed.Count)" }
   @{AI=$box[0]; Wait=$wait[0]; OK=$ok[0]; Edits=$ed}
 }
 function Ensure-Toggle($e,[bool]$on,[bool]$apply) {
