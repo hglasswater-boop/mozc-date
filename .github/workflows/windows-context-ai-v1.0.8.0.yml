@@ -258,6 +258,11 @@ jobs:
         shell: powershell
         run: |
           ./tools/context-ai-live/inspect-config.ps1
+      - name: Set and verify the user's 0.25-second wait on the isolated CI profile
+        shell: powershell
+        run: |
+          ./tools/context-ai-live/inspect-config.ps1 -SetTimeout '0.25'
+          ./tools/context-ai-live/inspect-config.ps1 -ExpectedTimeout '0.25'
       - name: Type into Notepad and a local browser form
         shell: pwsh
         run: |
