@@ -31,7 +31,7 @@ function Get-Controls($win) {
   $ns = @(Get-Nodes $win)
   $box = @($ns | Where-Object { $_.Current.Name -match '文脈.*AI変換' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::CheckBox })
   $wait = @($ns | Where-Object { $_.Current.Name -match '結果を待つ' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::CheckBox })
-  $ok = @($ns | Where-Object { $_.Current.Name.Trim().Replace('&','') -match '^(?:OK|確定) -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button })
+  $ok = @($ns | Where-Object { $_.Current.Name.Trim().Replace('&','') -in @('OK','確定') -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button })
   $ed = @($ns | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and $_.Current.IsEnabled })
   if ($box.Count -ne 1 -or $wait.Count -ne 1 -or $ok.Count -ne 1) { throw "Unexpected settings controls: AI=$($box.Count), wait=$($wait.Count), save=$($ok.Count)" }
   @{AI=$box[0]; Wait=$wait[0]; OK=$ok[0]; Edits=$ed}
