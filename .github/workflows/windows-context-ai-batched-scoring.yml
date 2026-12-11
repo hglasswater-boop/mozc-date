@@ -1,0 +1,49 @@
+name: Compare batched AI inference on Windows
+on:
+  push:
+    branches: [experiment/context-ai-batched-scoring]
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'hglasswater-boop/mozc-date'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: azooKey/llama.cpp
+          ref: 88b97a47dc7f5892e2d5a6856fbe9cfe237f9e5c
+          path: pinned-llama
+          persist-credentials: false
+      - name: Install and verify the exact shipped v1.0.7.0 baseline
+        shell: pwsh
+        run: |
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 --output baseline.msi https://github.com/hglasswater-boop/mozc-date/releases/download/v1.0.7.0/Mozc64_x64-v1.0.7.0.msi
+          if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+          if ((Get-FileHash baseline.msi -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd3f55c47fb46010109d1de4f3e20a9200655121a9a06c5d9a1b83c08ff1a2d06') { throw 'Baseline hash mismatch' }
+          $p = Start-Process msiexec.exe -ArgumentList @('/i', (Join-Path $PWD 'baseline.msi'), '/qn', '/norestart') -Wait -PassThru
+          if ($p.ExitCode -notin @(0,3010)) { throw "Install failed: $($p.ExitCode)" }
+      - name: Build the experimental scorer and run policy tests
+        shell: pwsh
+        run: |
+          cmake -S tools/context-ai-native -B native-build -G 'Visual Studio 18 2026' -A x64 "-DLLAMA_SOURCE=$PWD/pinned-llama" '-DCONTEXT_AI_PE_VERSION=101.0.7.0'
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
+          cmake --build native-build --config Release --target mozc_date_context_ai context_policy_test --parallel 3
+          if ($LASTEXITCODE -ne 0) { throw 'Native build failed' }
+          ctest --test-dir native-build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Policy tests failed' }
+      - name: Compare rank and timing using the installed model
+        shell: pwsh
+        run: |
+          $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | Select-Object -Unique
+          $old = @($roots | ForEach-Object { Join-Path $_ 'Mozc' } | Where-Object { Test-Path $_ } |
+            ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter mozc_date_context_ai.dll -File -Recurse })
+          if ($old.Count -ne 1) { throw 'Installed DLL not found uniquely' }
+          $model = Join-Path $old[0].DirectoryName 'mozc_date_context_small.gguf'
+          if ((Get-FileHash $model -Algorithm SHA256).Hash.ToLowerInvariant() -ne '29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673') { throw 'Installed model hash mismatch' }
+          python -X utf8 tools/context-ai-native/benchmark_rank_windows.py $old[0].FullName native-build/Release/mozc_date_context_ai.dll $model
+          if ($LASTEXITCODE -ne 0) { throw 'Native ranking or timing test failed' }
