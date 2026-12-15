@@ -1,0 +1,101 @@
+name: Compare paired contextual scoring and candidate timing (no release)
+on:
+  push:
+    branches: [experiment/context-ai-paired-eval]
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'hglasswater-boop/mozc-date'
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: azooKey/llama.cpp
+          ref: 88b97a47dc7f5892e2d5a6856fbe9cfe237f9e5c
+          path: pinned-llama
+          persist-credentials: false
+      - name: Install and verify the exact shipped v1.0.9.0 baseline
+        shell: pwsh
+        run: |
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 --output baseline.msi https://github.com/hglasswater-boop/mozc-date/releases/download/v1.0.9.0/Mozc64_x64-v1.0.9.0.msi
+          if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+          if ((Get-FileHash baseline.msi -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'b5081ba51e9d66957c5632205f3db26890efd74fdb33a79f9007ea6bb1293699') { throw 'Baseline hash mismatch' }
+          $p = Start-Process msiexec.exe -ArgumentList @('/i', (Join-Path $PWD 'baseline.msi'), '/qn', '/norestart') -Wait -PassThru
+          if ($p.ExitCode -notin @(0,3010)) { throw "Install failed: $($p.ExitCode)" }
+      - name: Build the experimental scorer and run policy tests
+        shell: pwsh
+        run: |
+          cmake -S tools/context-ai-native -B native-build -G 'Visual Studio 18 2026' -A x64 "-DLLAMA_SOURCE=$PWD/pinned-llama" '-DCONTEXT_AI_PE_VERSION=101.0.9.0'
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
+          cmake --build native-build --config Release --target mozc_date_context_ai context_policy_test --parallel 3
+          if ($LASTEXITCODE -ne 0) { throw 'Native build failed' }
+          ctest --test-dir native-build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Policy tests failed' }
+      - name: Compare rank and timing using the installed model
+        shell: pwsh
+        run: |
+          $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | Select-Object -Unique
+          $old = @($roots | ForEach-Object { Join-Path $_ 'Mozc' } | Where-Object { Test-Path $_ } |
+            ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter mozc_date_context_ai.dll -File -Recurse })
+          if ($old.Count -ne 1) { throw 'Installed DLL not found uniquely' }
+          $model = Join-Path $old[0].DirectoryName 'mozc_date_context_small.gguf'
+          if ((Get-FileHash $model -Algorithm SHA256).Hash.ToLowerInvariant() -ne '29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673') { throw 'Installed model hash mismatch' }
+          python -X utf8 tools/context-ai-native/compare_live_rank.py $old[0].FullName native-build/Release/mozc_date_context_ai.dll $model
+          if ($LASTEXITCODE -ne 0) { throw 'Native ranking or timing test failed' }
+      - name: Restore dependency cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: src/third_party_cache
+          key: update_deps-${{ runner.os }}-x64-${{ hashFiles('src/build_tools/update_deps.py') }}
+
+      - name: Install dependencies
+        shell: cmd
+        working-directory: .\src
+        run: python build_tools/update_deps.py
+
+
+      - name: Test protected candidate paths and build the trial IME server
+        shell: pwsh
+        working-directory: ./src
+        env:
+          ANDROID_NDK_HOME: ""
+          MOZC_DATE_PRODUCT_VERSION: 1.0.9.0
+        run: |
+          $flags = @('--action_env=MOZC_DATE_PRODUCT_VERSION', '--config', 'release_build', '--platforms=//:windows-x86_64')
+          bazelisk test //engine:context_ai_conversion_test //engine:engine_converter_test //rewriter:date_rewriter_test //win32/tip:tip_surrounding_text_test --test_output=errors @flags
+          if ($LASTEXITCODE -ne 0) { throw 'Windows tests failed' }
+          bazelisk build //server:mozc_server_win @flags
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build trial IME' }
+          $paths = @(bazelisk cquery //server:mozc_server_win --output=files @flags | Where-Object { $_ -match 'mozc_server[.]exe$' })
+          if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 1) { throw 'Trial server path not unique' }
+          Copy-Item -LiteralPath $paths[0] -Destination ../trial-server.exe
+      - name: Prepare the Japanese Mozc input method
+        shell: pwsh
+        run: |
+          $tip = '0411:{10A67BC8-22FA-4A59-90DC-2546652C56BF}{186F700C-71CF-43FE-A00E-AACB1D9E6D3D}'
+          $list = New-WinUserLanguageList ja-JP
+          $list[0].InputMethodTips.Clear()
+          $list[0].InputMethodTips.Add($tip)
+          Set-WinUserLanguageList $list -Force
+          Set-WinDefaultInputMethodOverride -InputTip $tip
+          Start-Process "$env:WINDIR\System32\ctfmon.exe"
+          $vswhere = Join-Path "${env:ProgramFiles(x86)}" 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC tools not found' }
+          & cmd /d /c ('call "' + (Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat') + '" && cl /nologo /EHsc /W3 /Fe:activate-mozc.exe tools/context-ai-live/activate-mozc.cc /link ole32.lib uuid.lib')
+          if ($LASTEXITCODE -ne 0) { throw 'TSF profile probe compilation failed' }
+      - name: Measure candidate popup with AI on in both arms
+        shell: pwsh
+        run: pwsh -NoProfile -Sta -File tools/context-ai-live/compare-installed-popup.ps1 -TrialDll native-build/Release/mozc_date_context_ai.dll -TrialServer trial-server.exe
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: context-ai-popup-comparison
+          path: ime-evidence/
+          if-no-files-found: ignore
+          retention-days: 3
