@@ -28,4 +28,10 @@ assert score("庭に新しい物置が要る。反対側にも", "たてる", ca
 assert score("看板は壁に固定した。反対側にも", "たてる", candidates) == 0
 assert score("", "たてる", candidates) == ctypes.c_uint(-1).value
 assert score("", "たてる", candidates, v1) == 0
-print("MSI payload model, notices, DLL ABIs, and 4 native smoke checks verified.")
+# Distinct initial tokens with shared okurigana, followed by a mixed
+# ending that must use whole-candidate scoring. Keep switching contexts.
+assert score("家を", "たてる", [*candidates, "点てる"]) == 1
+assert score("ファイルに", "かくが", ["核が", "角が", "各が", "書くが"]) == 3
+assert score("ブレーキが", "きく", ["聞く", "聴く", "効く"]) == 2
+assert score("旗を", "たてる", [*candidates, "点てる"]) == 0
+print("MSI payload model, notices, DLL ABIs, and 8 native smoke checks verified.")

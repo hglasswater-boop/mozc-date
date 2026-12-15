@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -434,6 +435,40 @@ static ScoreResult score_candidate_core(
     return result;
 }
 
+// Contrast only the initial token for Japanese minimal pairs such as
+// 立てる / 建てる / たてる. This is an approximation, not a mathematical
+// cancellation of suffix probabilities. Require a shared nonempty ending
+// and distinct complete token starts; never rank on a byte fallback.
+static bool distinct_initials(
+    const llama_vocab *vocab, std::string_view reading,
+    const std::vector<std::string> &words,
+    const std::vector<std::vector<llama_token>> &tokens)
+{
+    if (words.size() < 2 || words.size() > 4)
+        return false;
+    for (size_t i = 0; i < words.size(); ++i)
+    {
+        std::string_view word = words[i];
+        if (word.size() <= 3 || (word[0] & 0xf0) != 0xe0 ||
+            (word[1] & 0xc0) != 0x80 || (word[2] & 0xc0) != 0x80 ||
+            word.size() > reading.size() ||
+            reading.substr(reading.size() - word.size() + 3) != word.substr(3) ||
+            word.substr(3) != std::string_view(words[0]).substr(3) ||
+            tokens[i].empty())
+            return false;
+        const llama_token first = tokens[i].front();
+        char piece[128];
+        const int n = llama_token_to_piece(vocab, first, piece, sizeof(piece), 0, false);
+        if (n < 3 || n > 128 || static_cast<size_t>(n) > word.size() ||
+            word.substr(0, n) != std::string_view(piece, n))
+            return false;
+        for (size_t j = 0; j < i; ++j)
+            if (first == tokens[j].front())
+                return false;
+    }
+    return true;
+}
+
 // In one decode, sequence [0,N) sees the contextual prompt and [N,2N)
 // sees only the reading. Each candidate sees its own continuation only.
 // Position IDs restart in each sequence; logit indices refer to the whole
@@ -642,6 +677,9 @@ std::vector<ScoreResult> Runner::score_pair(
         for (const auto &word : words)
             candidates.push_back(tokenize(vocab_, preprocess_text(word), false, false));
 
+        if (distinct_initials(vocab_, reading, words, candidates))
+            for (auto &candidate : candidates)
+                candidate.resize(1);
         RequestCache cache{ctx_, impl_->kv};
         cache.clear();
         auto scores = score_branches(ctx_, vocab_, prompt(left), candidates,
