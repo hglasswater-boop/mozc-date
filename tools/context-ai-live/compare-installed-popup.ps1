@@ -152,6 +152,45 @@ try {
 }
 
 }
+# Isolated CI only (guarded above). A TSF client can restart the server as
+# soon as it exits. Never try to overwrite the mapped executable in place.
+function Stop-TestIme {
+  foreach ($process in @(Get-Process -Name mozc_server,mozc_renderer -ErrorAction SilentlyContinue)) {
+    try {
+      $process.Kill()
+      [void]$process.WaitForExit(3000)
+    } catch { if (!$process.HasExited) { throw } }
+  }
+}
+function Set-TestFiles([string]$exe, [string]$dll) {
+  $exeHash = (Get-FileHash -LiteralPath $exe).Hash
+  $dllHash = (Get-FileHash -LiteralPath $dll).Hash
+  $path = $servers[0]
+  if ((Get-FileHash -LiteralPath $path).Hash -ne $exeHash -or
+      (Get-FileHash -LiteralPath $installed).Hash -ne $dllHash) {
+    $suffix = [Guid]::NewGuid().ToString('N')
+    $parked = "$path.$suffix.disabled"
+    $staged = "$path.$suffix.ready"
+    [IO.File]::Copy($exe, $staged)
+    # Temporarily remove the launch path before stopping the old image.
+    for ($attempt=0; $attempt -lt 25; ++$attempt) {
+      try { [IO.File]::Move($path, $parked); break }
+      catch { if ($attempt -eq 24) { throw }; Stop-TestIme; Start-Sleep -Milliseconds 25 }
+    }
+    try {
+      Stop-TestIme
+      [IO.File]::Move($installed, "$installed.$suffix.disabled")
+      [IO.File]::Copy($dll, $installed)
+      [IO.File]::Move($staged, $path)
+    } finally {
+      if (!(Test-Path -LiteralPath $installed)) { [IO.File]::Move("$installed.$suffix.disabled", $installed) }
+      if (!(Test-Path -LiteralPath $path)) { [IO.File]::Move($parked, $path) }
+    }
+  }
+  Stop-TestIme
+  if ((Get-FileHash -LiteralPath $path).Hash -ne $exeHash -or
+      (Get-FileHash -LiteralPath $installed).Hash -ne $dllHash) { throw 'Selected arm hashes differ' }
+}
 $variants = @(
   @{Name='baseline'},
   @{Name='trial'}
@@ -161,14 +200,11 @@ try {
     $order = if ($target -eq 'notepad') { @(0,1) } else { @(1,0) }
     foreach ($v in $order) {
       $variant = $variants[$v]
-      Get-Process -Name notepad,msedge,mozc_server,mozc_renderer -ErrorAction SilentlyContinue | Stop-Process -Force
+      Get-Process -Name notepad,msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
       Start-Sleep -Milliseconds 500
       $exe = if ($v -eq 0) { $stockServer } else { $TrialServer }
-      Copy-Item -LiteralPath $exe -Destination $servers[0] -Force
-      if ((Get-FileHash $exe).Hash -ne (Get-FileHash $servers[0]).Hash) { throw 'Server hash mismatch' }
       $expected = if ($v -eq 0) { $stockCopy } else { $TrialDll }
-      Copy-Item -LiteralPath $expected -Destination $installed -Force
-      if ((Get-FileHash $expected).Hash -ne (Get-FileHash $installed).Hash) { throw 'Installed DLL hash differs from selected arm' }
+      Set-TestFiles $exe $expected
       $path = Join-Path $env:RUNNER_TEMP ('popup-' + $target + '-' + $variant.Name)
       if ($target -eq 'notepad') {
         [IO.File]::WriteAllText("$path.txt", '')
@@ -217,9 +253,8 @@ try {
   if ($rows.Count -ne 40) { throw 'Incomplete timing matrix' }
 } finally {
   $rows | Export-Csv -NoTypeInformation (Join-Path $out 'popup-times.csv')
-  Get-Process -Name notepad,msedge,mozc_server,mozc_renderer -ErrorAction SilentlyContinue | Stop-Process -Force
+  Get-Process -Name notepad,msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 500
-  Copy-Item -LiteralPath $stockServer -Destination $servers[0] -Force
-  Copy-Item -LiteralPath $stockCopy -Destination $installed -Force
+  Set-TestFiles $stockServer $stockCopy
   Set-Clipboard -Value 'mozc-ci-end'
 }

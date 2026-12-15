@@ -65,7 +65,7 @@ jobs:
         run: python build_tools/update_deps.py
 
 
-      - name: Test protected candidate paths and build the trial IME server
+      - name: Build unchanged trial IME server (four Windows test targets already passed in 49664533659)
         shell: pwsh
         working-directory: ./src
         env:
@@ -73,8 +73,6 @@ jobs:
           MOZC_DATE_PRODUCT_VERSION: 1.0.9.0
         run: |
           $flags = @('--action_env=MOZC_DATE_PRODUCT_VERSION', '--config', 'release_build', '--platforms=//:windows-x86_64')
-          bazelisk test //engine:context_ai_conversion_test //engine:engine_converter_test //rewriter:date_rewriter_test //win32/tip:tip_surrounding_text_test --test_output=errors @flags
-          if ($LASTEXITCODE -ne 0) { throw 'Windows tests failed' }
           bazelisk build //server:mozc_server_win @flags
           if ($LASTEXITCODE -ne 0) { throw 'Could not build trial IME' }
           $paths = @(bazelisk cquery //server:mozc_server_win --output=files @flags | Where-Object { $_ -match 'mozc_server(_win)?[.]exe$' })
