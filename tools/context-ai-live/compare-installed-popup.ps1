@@ -168,23 +168,40 @@ function Set-TestFiles([string]$exe, [string]$dll) {
   $path = $servers[0]
   if ((Get-FileHash -LiteralPath $path).Hash -ne $exeHash -or
       (Get-FileHash -LiteralPath $installed).Hash -ne $dllHash) {
-    $suffix = [Guid]::NewGuid().ToString('N')
-    $parked = "$path.$suffix.disabled"
-    $staged = "$path.$suffix.ready"
-    [IO.File]::Copy($exe, $staged)
-    # Temporarily remove the launch path before stopping the old image.
-    for ($attempt=0; $attempt -lt 25; ++$attempt) {
-      try { [IO.File]::Move($path, $parked); break }
-      catch { if ($attempt -eq 24) { throw }; Stop-TestIme; Start-Sleep -Milliseconds 25 }
-    }
+    # MozcCacheService keeps mozc_server.exe open with FILE_SHARE_READ
+    # (src/win32/cache_service/mozc_cache_service.cc). Stop it only during
+    # the binary switch, and restore the same state before every measurement.
+    $cache = Get-Service -Name MozcCacheService -ErrorAction Stop
+    $wasRunning = $cache.Status -eq 'Running'
     try {
+      if ($wasRunning) {
+        Stop-Service -Name MozcCacheService -ErrorAction Stop
+        $cache.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+      }
       Stop-TestIme
-      [IO.File]::Move($installed, "$installed.$suffix.disabled")
-      [IO.File]::Copy($dll, $installed)
-      [IO.File]::Move($staged, $path)
+      $suffix = [Guid]::NewGuid().ToString('N')
+      $parked = "$path.$suffix.disabled"
+      $staged = "$path.$suffix.ready"
+      [IO.File]::Copy($exe, $staged)
+      # Temporarily remove the launch path before stopping the old image.
+      for ($attempt=0; $attempt -lt 25; ++$attempt) {
+        try { [IO.File]::Move($path, $parked); break }
+        catch { if ($attempt -eq 24) { throw }; Stop-TestIme; Start-Sleep -Milliseconds 25 }
+      }
+      try {
+        Stop-TestIme
+        [IO.File]::Move($installed, "$installed.$suffix.disabled")
+        [IO.File]::Copy($dll, $installed)
+        [IO.File]::Move($staged, $path)
+      } finally {
+        if (!(Test-Path -LiteralPath $installed)) { [IO.File]::Move("$installed.$suffix.disabled", $installed) }
+        if (!(Test-Path -LiteralPath $path)) { [IO.File]::Move($parked, $path) }
+      }
     } finally {
-      if (!(Test-Path -LiteralPath $installed)) { [IO.File]::Move("$installed.$suffix.disabled", $installed) }
-      if (!(Test-Path -LiteralPath $path)) { [IO.File]::Move($parked, $path) }
+      if ($wasRunning) {
+        Start-Service -Name MozcCacheService -ErrorAction Stop
+        $cache.WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
+      }
     }
   }
   Stop-TestIme
