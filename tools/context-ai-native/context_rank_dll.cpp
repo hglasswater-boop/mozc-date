@@ -34,12 +34,10 @@ extern "C" __declspec(dllexport) unsigned __cdecl MozcDateRankContextV2(
       options.threads = 4;
       runner = std::make_unique<kk::zenz::Runner>(options);
     }
-    const std::string empty;
-    const auto a = runner->score_candidates(kana, candidates,
-        kk::zenz::ScoreMode::WholeCandidate, &left);
-    const auto b = runner->score_candidates(kana, candidates,
-        kk::zenz::ScoreMode::WholeCandidate, &empty);
-    if (a.size() != count || b.size() != count) return kRankFailed;
+    const auto pair = runner->score_pair(kana, candidates, left);
+    if (pair.size() != 2 * count) return kRankFailed;
+    const auto* a = pair.data();
+    const auto* b = a + count;
     std::vector<mozc_date::RankedScore> scores;
     scores.reserve(count);
     for (unsigned i = 0; i < count; ++i) {

@@ -197,8 +197,7 @@ bool EngineConverter::Convert(const composer::Composer& composer,
     const auto& left = context.mozc_date_context_ai_text();
     if (left.empty() && segments_.conversion_segments_size() <= 1) {
       context_ai_diagnostic_ = ContextAiDiagnostic::kNoContext;
-    } else if (auto input = BuildContextAiConversion(
-                   segments_, left, kContextAiLiveCandidateLimit)) {
+    } else if (auto input = BuildLiveContextAiConversion(segments_, left)) {
       // The absent proto string is empty. BuildContextAiConversion can use
       // earlier active segments without touching other editor text.
       context_ai_composition_only_ = left.empty();

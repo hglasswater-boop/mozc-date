@@ -86,6 +86,36 @@ TEST(ContextAiConversionTest, KeepsDatesAndExplicitUserChoicesProtected) {
   EXPECT_FALSE(BuildContextAiConversion(segments, ""));
 }
 
+TEST(ContextAiConversionTest, LiveMatchUsesOriginalIndexAndEarlierSegment) {
+  converter::Segments segments;
+  AddSegment("ふぁいるに", {"ファイルに"}, segments);
+  auto* target = AddSegment("かくが", {"核が", "角が", "各が", "格が", "殻が",
+                                      "かくが", "カクが", "書くが", "描くが"},
+                            segments);
+  const auto live = BuildLiveContextAiConversion(segments, "");
+  ASSERT_TRUE(live);
+  EXPECT_EQ(live->left, "ファイルに");
+  EXPECT_EQ(live->words, (std::vector<std::string>{"核が", "角が", "各が", "書くが"}));
+  EXPECT_EQ(live->indices, (std::vector<int>{0, 1, 2, 7}));
+  EXPECT_EQ(target->candidate(0).value, "核が");
+  target->mutable_candidate(7)->attributes = converter::Attribute::USER_DICTIONARY;
+  EXPECT_FALSE(BuildLiveContextAiConversion(segments, ""));
+}
+
+TEST(ContextAiConversionTest, LiveSlotRequiresUsefulExactAlternative) {
+  converter::Segments segments;
+  auto* target = AddSegment("たつ", {"立つ", "経つ", "たつ", "立つ", "龍",
+                                    "建つ", "断つ"}, segments);
+  target->mutable_candidate(5)->key = "べつ";
+  const auto live = BuildLiveContextAiConversion(segments, "悪習を");
+  ASSERT_TRUE(live);
+  EXPECT_EQ(live->indices, (std::vector<int>{0, 1, 2, 6}));
+  target->mutable_candidate(2)->value = "絶つ";
+  const auto plain = BuildLiveContextAiConversion(segments, "悪習を");
+  ASSERT_TRUE(plain);
+  EXPECT_EQ(plain->indices, (std::vector<int>{0, 1, 2}));
+}
+
 TEST(ContextAiConversionTest, BoundsContextCandidatesAndSegments) {
   converter::Segments segments;
   for (int i = 0; i < 3; ++i) {
@@ -97,8 +127,7 @@ TEST(ContextAiConversionTest, BoundsContextCandidatesAndSegments) {
   ASSERT_TRUE(input);
   EXPECT_EQ(input->words.size(), 12);
   EXPECT_EQ(input->indices.back(), 11);
-  const auto live =
-      BuildContextAiConversion(segments, "", kContextAiLiveCandidateLimit);
+  const auto live = BuildLiveContextAiConversion(segments, "");
   ASSERT_TRUE(live);
   EXPECT_EQ(live->indices, (std::vector<int>{0, 1, 2}));
   EXPECT_EQ(target->candidates_size(), 16);

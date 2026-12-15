@@ -1,9 +1,11 @@
 #include "engine/context_ai_conversion.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "absl/strings/string_view.h"
 #include "base/util.h"
@@ -22,6 +24,19 @@ constexpr size_t kMaxReadingBytes = 96;
 constexpr size_t kMaxWordBytes = 128;
 constexpr size_t kMaxSegments = 4;
 constexpr size_t kMaxCandidates = 12;
+
+// Only a kanji spelling can earn the one extra live slot. The reading
+// has already passed the all-hiragana check. Compare whole code points.
+size_t MatchingEnding(absl::string_view word, absl::string_view reading) {
+  if (!Util::ContainsScriptType(word, Util::KANJI)) return 0;
+  size_t length = 0;
+  char32_t a, b;
+  while (Util::SplitLastChar32(word, &word, &a) &&
+         Util::SplitLastChar32(reading, &reading, &b) && a == b) {
+    ++length;
+  }
+  return length;
+}
 
 bool IsProtected(const Candidate& c) {
   constexpr uint32_t kProtected =
@@ -86,6 +101,43 @@ std::optional<ContextAiConversion> BuildContextAiConversion(
     }
   }
   if (input.left.empty() || input.words.size() < 2) return std::nullopt;
+  return input;
+}
+
+std::optional<ContextAiConversion> BuildLiveContextAiConversion(
+    const converter::Segments& segments, absl::string_view committed_left) {
+  auto input = BuildContextAiConversion(segments, committed_left);
+  constexpr size_t kHead = 3;
+  if (!input || input->words.size() <= kHead) return input;
+
+  // Preserve Mozc's first three. If one is just the reading, allow a
+  // kanji alternative; otherwise require a longer shared ending (e.g.
+  // 書くが vs 核が). Break ties in Mozc order, never by a word list.
+  size_t longest = 0;
+  bool has_reading = false;
+  for (size_t i = 0; i < kHead; ++i) {
+    has_reading |= input->words[i] == input->reading;
+    longest = std::max(longest, MatchingEnding(input->words[i], input->reading));
+  }
+  if (has_reading) longest = 0;
+  size_t chosen = input->words.size();
+  for (size_t i = kHead; i < input->words.size(); ++i) {
+    const auto& word = input->words[i];
+    const size_t length = MatchingEnding(word, input->reading);
+    if (length > longest &&
+        std::find(input->words.begin(), input->words.begin() + kHead, word) ==
+            input->words.begin() + kHead) {
+      chosen = i;
+      longest = length;
+    }
+  }
+  const bool extra = chosen < input->words.size();
+  if (extra && chosen != kHead) {
+    input->words[kHead] = std::move(input->words[chosen]);
+    input->indices[kHead] = input->indices[chosen];
+  }
+  input->words.resize(kHead + extra);
+  input->indices.resize(kHead + extra);
   return input;
 }
 
