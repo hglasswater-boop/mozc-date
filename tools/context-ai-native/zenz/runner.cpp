@@ -23,6 +23,21 @@ struct KvState
     float prompt_logsumexp = 0.0f;
 };
 
+// Reset both llama and the fallback scorer even if decoding throws.
+struct RequestCache
+{
+    llama_context *ctx;
+    KvState &kv;
+    void clear() const
+    {
+        llama_kv_cache_seq_rm(ctx, -1, 0, -1);
+        kv.prev_tokens.clear();
+        kv.prompt_logits.clear();
+        kv.prompt_logsumexp = 0;
+    }
+    ~RequestCache() { clear(); }
+};
+
 static void die(const std::string &msg)
 {
     throw std::runtime_error(msg);
@@ -419,58 +434,69 @@ static ScoreResult score_candidate_core(
     return result;
 }
 
-// The shared prompt belongs to every sequence. Only the tokens of its
-// own candidate are visible at later positions in each sequence.
+// In one decode, sequence [0,N) sees the contextual prompt and [N,2N)
+// sees only the reading. Each candidate sees its own continuation only.
+// Position IDs restart in each sequence; logit indices refer to the whole
+// batch. Never reuse a KV cell across requests.
 constexpr int kBatchSequences = 12;
-
 static std::vector<ScoreResult> score_branches(
     llama_context *ctx,
     const llama_vocab *vocab,
     const std::vector<llama_token> &prompt,
     const std::vector<std::vector<llama_token>> &candidates,
-    const std::vector<int> &skip_counts)
+    const std::vector<int> &skip_counts,
+    const std::vector<llama_token> *baseline = nullptr)
 {
-    if (prompt.empty() || candidates.empty() ||
-        candidates.size() > kBatchSequences)
+    const size_t n = candidates.size();
+    const size_t arms = baseline ? 2 : 1;
+    if (prompt.empty() || (baseline && baseline->empty()) || !n ||
+        arms * n > kBatchSequences)
         return {};
-    size_t total = prompt.size();
+    size_t total = prompt.size() + (baseline ? baseline->size() : 0);
     int branching = 0;
     for (const auto &candidate : candidates)
     {
         if (candidate.empty())
-            return {};  // Let the legacy scorer handle its edge cases.
-        total += candidate.size() - 1;
+            return {};
+        total += arms * (candidate.size() - 1);
         if (candidate.size() > 1)
             ++branching;
     }
-    // Keep the common one-branch case on the established path and avoid
-    // splitting this graph or evicting any of its shared prompt cells.
-    if (branching < 2 || total > llama_n_batch(ctx) || total > llama_n_ctx(ctx))
+    if ((!baseline && branching < 2) || total > llama_n_batch(ctx) ||
+        total > llama_n_ubatch(ctx) || total > llama_n_ctx(ctx))
         return {};
 
     llama_batch batch = llama_batch_init(static_cast<int32_t>(total), 0,
-                                         static_cast<int32_t>(candidates.size()));
+                                         static_cast<int32_t>(n));
     if (!batch.token)
     {
         llama_batch_free(batch);
         return {};
     }
-    for (size_t i = 0; i < prompt.size(); ++i)
-    {
-        batch_add(batch, prompt[i], static_cast<llama_pos>(i), 0,
-                  i + 1 == prompt.size());
-        batch.n_seq_id[i] = static_cast<int32_t>(candidates.size());
-        for (size_t j = 0; j < candidates.size(); ++j)
-            batch.seq_id[i][j] = static_cast<llama_seq_id>(j);
-    }
+    int32_t heads[2] = {};
     int32_t offsets[kBatchSequences] = {};
-    for (size_t j = 0; j < candidates.size(); ++j)
+    for (size_t arm = 0; arm < arms; ++arm)
     {
-        offsets[j] = batch.n_tokens;
-        const auto &candidate = candidates[j];
-        for (size_t i = 0; i + 1 < candidate.size(); ++i)
-            batch_add(batch, candidate[i], static_cast<llama_pos>(prompt.size() + i),
-                      static_cast<llama_seq_id>(j), true);
+        const auto &prefix = arm == 0 ? prompt : *baseline;
+        for (size_t i = 0; i < prefix.size(); ++i)
+        {
+            batch_add(batch, prefix[i], static_cast<llama_pos>(i), 0,
+                      i + 1 == prefix.size());
+            const int32_t row = batch.n_tokens - 1;
+            batch.n_seq_id[row] = static_cast<int32_t>(n);
+            for (size_t j = 0; j < n; ++j)
+                batch.seq_id[row][j] = static_cast<llama_seq_id>(arm * n + j);
+        }
+        heads[arm] = batch.n_tokens - 1;
+        for (size_t j = 0; j < n; ++j)
+        {
+            const size_t seq = arm * n + j;
+            offsets[seq] = batch.n_tokens;
+            const auto &candidate = candidates[j];
+            for (size_t i = 0; i + 1 < candidate.size(); ++i)
+                batch_add(batch, candidate[i], static_cast<llama_pos>(prefix.size() + i),
+                          static_cast<llama_seq_id>(seq), true);
+        }
     }
     const int rc = llama_decode(ctx, batch);
     llama_batch_free(batch);
@@ -478,34 +504,37 @@ static std::vector<ScoreResult> score_branches(
         return {};
 
     const int n_vocab = llama_vocab_n_tokens(vocab);
-    const float *head = llama_get_logits_ith(ctx, static_cast<int32_t>(prompt.size() - 1));
-    if (!head)
-        return {};
-    const float head_lse = logsumexp(head, n_vocab);
     std::vector<ScoreResult> scores;
-    scores.reserve(candidates.size());
-    for (size_t j = 0; j < candidates.size(); ++j)
+    scores.reserve(n * arms);
+    for (size_t arm = 0; arm < arms; ++arm)
     {
-        const auto &candidate = candidates[j];
-        ScoreResult result;
-        const size_t start = static_cast<size_t>(skip_counts[j]);
-        for (size_t i = start; i < candidate.size(); ++i)
-        {
-            const float *dist = i == 0 ? head :
-                llama_get_logits_ith(ctx, offsets[j] + static_cast<int32_t>(i) - 1);
-            if (!dist)
-                return {};
-            result.raw_logprob += dist[candidate[i]] -
-                (i == 0 ? head_lse : logsumexp(dist, n_vocab));
-            ++result.scored_token_count;
-        }
-        result.ok = std::isfinite(result.raw_logprob);
-        if (!result.ok)
+        const float *head = llama_get_logits_ith(ctx, heads[arm]);
+        if (!head)
             return {};
-        result.avg_logprob = result.scored_token_count != 0 ?
-            result.raw_logprob / static_cast<float>(result.scored_token_count) : 0.0f;
-        result.skipped_prefix_token_count = skip_counts[j];
-        scores.push_back(result);
+        const float head_lse = logsumexp(head, n_vocab);
+        for (size_t j = 0; j < n; ++j)
+        {
+            const auto &candidate = candidates[j];
+            ScoreResult result;
+            const size_t start = static_cast<size_t>(skip_counts[j]);
+            for (size_t i = start; i < candidate.size(); ++i)
+            {
+                const float *dist = i == 0 ? head :
+                    llama_get_logits_ith(ctx, offsets[arm * n + j] + static_cast<int32_t>(i) - 1);
+                if (!dist)
+                    return {};
+                result.raw_logprob += dist[candidate[i]] -
+                    (i == 0 ? head_lse : logsumexp(dist, n_vocab));
+                ++result.scored_token_count;
+            }
+            result.ok = std::isfinite(result.raw_logprob);
+            if (!result.ok)
+                return {};
+            result.avg_logprob = result.scored_token_count != 0 ?
+                result.raw_logprob / static_cast<float>(result.scored_token_count) : 0.0f;
+            result.skipped_prefix_token_count = skip_counts[j];
+            scores.push_back(result);
+        }
     }
     return scores;
 }
@@ -597,6 +626,39 @@ Runner::~Runner()
     llama_backend_free();
 }
 
+std::vector<ScoreResult> Runner::score_pair(
+    const std::string &reading, const std::vector<std::string> &words,
+    const std::string &left)
+{
+    if (words.size() <= kBatchSequences / 2)
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        auto prompt = [&](const std::string &context) {
+            return tokenize(vocab_, build_prompt_v3(context, reading, opt_.profile,
+                opt_.topic, opt_.style, opt_.preference, 40), true, false);
+        };
+        const auto baseline = prompt("");
+        std::vector<std::vector<llama_token>> candidates;
+        for (const auto &word : words)
+            candidates.push_back(tokenize(vocab_, preprocess_text(word), false, false));
+
+        RequestCache cache{ctx_, impl_->kv};
+        cache.clear();
+        auto scores = score_branches(ctx_, vocab_, prompt(left), candidates,
+                                     std::vector<int>(words.size()), &baseline);
+        if (!scores.empty())
+            return scores;
+    }
+    // Unusually large batches or a failed decode use the original two passes.
+    const std::string empty;
+    auto a = score_candidates(reading, words, ScoreMode::WholeCandidate, &left);
+    auto b = score_candidates(reading, words, ScoreMode::WholeCandidate, &empty);
+    if (a.size() != words.size() || b.size() != words.size())
+        return {};
+    a.insert(a.end(), b.begin(), b.end());
+    return a;
+}
+
 std::vector<ScoreResult> Runner::score_candidates(
     const std::string &input_hira_utf8,
     const std::vector<std::string> &candidates_utf8,
@@ -636,18 +698,12 @@ std::vector<ScoreResult> Runner::score_candidates(
     }
 
     std::vector<ScoreResult> out;
-    auto clear = [&] {
-        llama_kv_cache_seq_rm(ctx_, -1, 0, -1);
-        impl_->kv.prev_tokens.clear();
-        impl_->kv.prompt_logits.clear();
-    };
-    // Clear every sequence even on batch failure; never retain another request's
-    // prefix in the transformer cache.
-    clear();
+    RequestCache cache{ctx_, impl_->kv};
+    cache.clear();
     out = score_branches(ctx_, vocab_, prompt_tokens, tokenized, skip_prefix_counts);
-    clear();
     if (!out.empty())
         return out;
+    cache.clear();
     out.reserve(tokenized.size());
     for (size_t i = 0; i < tokenized.size(); ++i)
     {
@@ -659,9 +715,8 @@ std::vector<ScoreResult> Runner::score_candidates(
             std::min(skip_prefix_counts[i], static_cast<int>(tokenized[i].size())),
             impl_->kv,
             0));
-        if (!out.back().ok) clear();
+        if (!out.back().ok) cache.clear();
     }
-    clear();
     return out;
 }
 

@@ -55,6 +55,11 @@ public:
     Runner(const Runner &) = delete;
     Runner &operator=(const Runner &) = delete;
 
+    // Contextual scores followed by the same words without context.
+    std::vector<ScoreResult> score_pair(
+        const std::string &reading, const std::vector<std::string> &words,
+        const std::string &left);
+
     std::vector<ScoreResult> score_candidates(
         const std::string &input_hira_utf8,
         const std::vector<std::string> &candidates_utf8,

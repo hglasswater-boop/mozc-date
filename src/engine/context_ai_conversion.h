@@ -13,9 +13,6 @@
 
 namespace mozc::engine {
 
-// The offline comparison can request a wider pool under identical rules.
-inline constexpr size_t kContextAiLiveCandidateLimit = 3;
-
 inline constexpr std::chrono::milliseconds ContextAiWaitDuration(int ms) {
   return std::chrono::milliseconds(std::clamp(ms, 50, 1000));
 }
@@ -34,6 +31,11 @@ struct ContextAiConversion {
 std::optional<ContextAiConversion> BuildContextAiConversion(
     const converter::Segments& segments, absl::string_view committed_left,
     size_t max_candidates = 12);
+
+// Same safety checks as offline replay. Keep the top three eligible words
+// and at most one distinct alternative from the first twelve.
+std::optional<ContextAiConversion> BuildLiveContextAiConversion(
+    const converter::Segments& segments, absl::string_view committed_left);
 
 }  // namespace mozc::engine
 
