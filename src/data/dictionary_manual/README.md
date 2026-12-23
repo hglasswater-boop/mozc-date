@@ -22,6 +22,23 @@ directory are ignored. For more control, you may want to use
 *   https://github.com/google/mozc/blob/master/src/data/dictionary_oss/aux_dictionary.tsv
 *   https://github.com/google/mozc/blob/master/src/data/dictionary_oss/dictionary_filter.tsv
 
+## Export and trade terms supplement
+
+`export_trade.tsv` is a manually curated supplement to the existing Japanese
+dictionary, independent of the katakana/English supplement. It records
+reading–word–POS mappings only. Spellings can be checked against the openly
+published [METI export-control FAQ](https://www.meti.go.jp/policy/anpo/qanda31.html),
+[METI application guidance](https://www.meti.go.jp/policy/anpo/apply-01/guide.html),
+and [Japan Customs export procedures](https://www.customs.go.jp/tetsuzuki/c-answer/extsukan/5001_jr.htm).
+No source definitions or examples are imported. Before adding terms, check their
+readings and remove entries already present in the base or manual dictionaries.
+Costs use the standard POS median; keep competing words such as 外皮 available
+for the same reading.
+
+The UTF-8 TSV uses the Mozc user dictionary format as well. To try the words
+in an existing installation, save the raw file and import it into a separate
+user dictionary rather than replacing an existing one.
+
 ## domain.txt
 
 This file uses the same format as the main dictionary and is used as part of it.
