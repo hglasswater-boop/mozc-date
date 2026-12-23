@@ -278,6 +278,55 @@ TEST_F(EngineTest, DateTimeVocabularyConversion) {
   }
 }
 
+// Verify the shipped supplement through normal conversion, without AI or
+// learned user choices. Keep the common homophone available on its own.
+TEST_F(EngineTest, ExportTradeVocabularyConversion) {
+  EngineReloadResponse response;
+  ASSERT_TRUE(engine_->SendEngineReloadRequest(oss_request_));
+  ASSERT_TRUE(engine_->MaybeReloadEngine(&response));
+
+  struct Example {
+    absl::string_view reading;
+    absl::string_view first;
+  };
+  constexpr Example kExamples[] = {
+      {"がいひはんてい", "該非判定"},
+      {"がいひはんていしょ", "該非判定書"},
+      {"ひがいとうしょうめいしょ", "非該当証明書"},
+      {"きゃっちおーるきせい", "キャッチオール規制"},
+      {"げんさんちしょうめいしょ", "原産地証明書"},
+  };
+  for (const auto& example : kExamples) {
+    SCOPED_TRACE(example.reading);
+    config::Config config;
+    config.set_use_mozc_date_context_model(false);
+    const auto request =
+        ConversionRequestBuilder().SetConfig(config).SetKey(example.reading)
+            .Build();
+    Segments segments;
+    ASSERT_TRUE(engine_->GetConverter()->StartConversion(request, &segments));
+    std::string first;
+    for (size_t i = 0; i < segments.conversion_segments_size(); ++i) {
+      const auto& segment = segments.conversion_segment(i);
+      ASSERT_GT(segment.candidates_size(), 0);
+      first += segment.candidate(0).value;
+    }
+    EXPECT_EQ(first, example.first);
+  }
+
+  const auto request = ConversionRequestBuilder().SetKey("がいひ").Build();
+  Segments segments;
+  ASSERT_TRUE(engine_->GetConverter()->StartConversion(request, &segments));
+  ASSERT_EQ(segments.conversion_segments_size(), 1);
+  const auto& segment = segments.conversion_segment(0);
+  std::set<std::string> candidates;
+  for (int i = 0; i < segment.candidates_size(); ++i) {
+    candidates.insert(segment.candidate(i).value);
+  }
+  EXPECT_TRUE(candidates.contains("該非"));
+  EXPECT_TRUE(candidates.contains("外皮"));
+}
+
 // Replay against the real OSS dictionary in CI. The TSV is synthetic test
 // data; never emit live IME input or surrounding text from production.
 TEST_F(EngineTest, ContextAiWholeInputCandidateTrace) {
