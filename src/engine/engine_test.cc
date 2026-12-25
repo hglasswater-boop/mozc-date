@@ -29,6 +29,7 @@
 
 #include "engine/engine.h"
 
+#include <algorithm>
 #include <iostream>
 #include <memory>
 #include <array>
@@ -44,11 +45,13 @@
 #include "dictionary/dictionary_token.h"
 #include "converter/converter_interface.h"
 #include "converter/segments.h"
+#include "converter/attribute.h"
 #include "engine/context_ai_conversion.h"
 #include "engine/modules.h"
 #include "engine/supplemental_model_interface.h"
 #include "protocol/engine_builder.pb.h"
 #include "protocol/config.pb.h"
+#include "protocol/user_dictionary_storage.pb.h"
 #include "request/conversion_request.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
@@ -66,7 +69,7 @@ constexpr absl::string_view kOssMagicNumber = "\xEFMOZC\x0D\x0A";
 constexpr int kMiddlePriority = 50;
 }  // namespace
 
-class EngineTest : public ::testing::Test {
+class EngineTest : public testing::TestWithTempUserProfile {
  protected:
   EngineTest() {
     const std::string mock_path =
@@ -330,6 +333,120 @@ TEST_F(EngineTest, ContextAiWholeInputCandidateTrace) {
     std::cout << '\n';
     if (std::string(example.id) == "date") EXPECT_FALSE(input);
   }
+}
+
+// Exercise the real OSS candidate generation, including a user dictionary
+// entry that remains an alternative in the earlier segment.
+TEST_F(EngineTest, ContextAiUnrelatedUserDictionaryAlternative) {
+  using A = converter::Attribute;
+  EngineReloadResponse response;
+  ASSERT_TRUE(engine_->SendEngineReloadRequest(oss_request_));
+  ASSERT_TRUE(engine_->MaybeReloadEngine(&response));
+
+  user_dictionary::UserDictionaryStorage storage;
+  auto* entries = storage.add_dictionaries();
+  auto* entry = entries->add_entries();
+  entry->set_key("いえ");
+  entry->set_value("伊江");
+  entry->set_pos(user_dictionary::UserDictionary::NOUN);
+  auto& dictionary = engine_->GetModulesForTesting().GetUserDictionary();
+  dictionary.WaitForReloader();
+  ASSERT_TRUE(dictionary.Load(storage));
+
+  Segments segments;
+  const auto request =
+      ConversionRequestBuilder().SetKey("いえをたてる").Build();
+  ASSERT_TRUE(engine_->GetConverter()->StartConversion(request, &segments));
+  ASSERT_EQ(segments.conversion_segments_size(), 2);
+  ASSERT_GT(segments.conversion_segment(0).candidates_size(), 0);
+  ASSERT_TRUE(segments.conversion_segment(0).candidate(0).attributes &
+              A::USER_DICTIONARY);
+  EXPECT_FALSE(BuildLiveContextAiConversion(segments, ""));
+
+  // The production user dictionary's cost penalty scales with its size.
+  // With these additional ordinary entries the explicit reading still
+  // exists, but no longer outranks the system's selected first candidate.
+  struct Term {
+    const char* key;
+    const char* value;
+  };
+  constexpr Term kOtherWords[] = {
+      {"はた", "畑"}, {"え", "餌"}, {"かみ", "神"}, {"はし", "箸"},
+      {"あめ", "飴"}, {"き", "木"}, {"きょう", "京"}, {"かげ", "影"},
+      {"せなか", "瀬中"}, {"ぶんしょう", "文翔"}, {"こうぎ", "抗議"},
+      {"かぎ", "鍵"}, {"ふぁいる", "ファイル"}, {"やま", "山"},
+      {"けいかく", "計画"}, {"てがみ", "手紙"},
+  };
+  for (const auto& term : kOtherWords) {
+    auto* extra = entries->add_entries();
+    extra->set_key(term.key);
+    extra->set_value(term.value);
+    extra->set_pos(user_dictionary::UserDictionary::NOUN);
+  }
+  ASSERT_TRUE(dictionary.Load(storage));
+  segments.Clear();
+  ASSERT_TRUE(engine_->GetConverter()->StartConversion(request, &segments));
+  ASSERT_EQ(segments.conversion_segments_size(), 2);
+  const auto& earlier = segments.conversion_segment(0);
+  ASSERT_GE(earlier.candidates_size(), 2);
+  EXPECT_EQ(earlier.candidate(0).value, "家を");
+  bool has_personalized_alternative = false;
+  for (size_t i = 1; i < earlier.candidates_size(); ++i) {
+    has_personalized_alternative |=
+        (earlier.candidate(i).attributes & A::USER_DICTIONARY) != 0;
+  }
+  ASSERT_TRUE(has_personalized_alternative);
+  const auto input = BuildLiveContextAiConversion(segments, "");
+  ASSERT_TRUE(input);
+  EXPECT_EQ(input->target_segment, 1);
+  EXPECT_EQ(input->left, "家を");
+  EXPECT_EQ(input->reading, "たてる");
+  EXPECT_EQ(input->words.front(), "立てる");
+  EXPECT_NE(std::find(input->words.begin(), input->words.end(), "建てる"),
+            input->words.end());
+}
+
+// Train the earlier segment alone in this test's temporary user profile.
+// The actual history rewriter chooses that value before the AI builder.
+TEST_F(EngineTest, ContextAiEarlierHistoryChoiceRemainsAvailable) {
+  using A = converter::Attribute;
+  EngineReloadResponse response;
+  ASSERT_TRUE(engine_->SendEngineReloadRequest(oss_request_));
+  ASSERT_TRUE(engine_->MaybeReloadEngine(&response));
+  auto converter = engine_->GetConverter();
+  const auto prefix =
+      ConversionRequestBuilder().SetKey("かみを").Build();
+  for (int repeat = 0; repeat < 4; ++repeat) {
+    Segments training;
+    ASSERT_TRUE(converter->StartConversion(prefix, &training));
+    ASSERT_EQ(training.conversion_segments_size(), 1);
+    const auto& segment = training.conversion_segment(0);
+    int selected = -1;
+    for (int j = 0; j < segment.candidates_size(); ++j) {
+      if (segment.candidate(j).value == "髪を") {
+        selected = j;
+        break;
+      }
+    }
+    ASSERT_GE(selected, 0);
+    ASSERT_TRUE(converter->CommitSegmentValue(&training, 0, selected));
+    converter->FinishConversion(prefix, &training);
+  }
+
+  Segments segments;
+  const auto request =
+      ConversionRequestBuilder().SetKey("かみをきる").Build();
+  ASSERT_TRUE(converter->StartConversion(request, &segments));
+  ASSERT_EQ(segments.conversion_segments_size(), 2);
+  const auto& earlier = segments.conversion_segment(0);
+  ASSERT_GT(earlier.candidates_size(), 0);
+  EXPECT_EQ(earlier.candidate(0).value, "髪を");
+  ASSERT_TRUE(earlier.candidate(0).attributes & A::USER_SEGMENT_HISTORY_REWRITER);
+  const auto input = BuildLiveContextAiConversion(segments, "");
+  ASSERT_TRUE(input);
+  EXPECT_EQ(input->target_segment, 1);
+  EXPECT_EQ(input->left, "髪を");
+  EXPECT_EQ(input->reading, "きる");
 }
 
 // Tests the interaction with DataLoader for successful Engine

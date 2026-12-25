@@ -1,5 +1,6 @@
 #include "engine/context_ai_conversion.h"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -84,6 +85,103 @@ TEST(ContextAiConversionTest, KeepsDatesAndExplicitUserChoicesProtected) {
   target->mutable_candidate(1)->attributes = 0;
   target->set_segment_type(converter::Segment::FIXED_VALUE);
   EXPECT_FALSE(BuildContextAiConversion(segments, ""));
+}
+
+TEST(ContextAiConversionTest, EarlierAlternativeLearningDoesNotBlockTarget) {
+  constexpr uint32_t kPersonalized[] = {
+      converter::Attribute::USER_DICTIONARY,
+      converter::Attribute::USER_HISTORY_PREDICTION,
+      converter::Attribute::USER_SEGMENT_HISTORY_REWRITER,
+      converter::Attribute::USER_DICTIONARY |
+          converter::Attribute::USER_HISTORY_PREDICTION,
+  };
+  for (uint32_t attribute : kPersonalized) {
+    SCOPED_TRACE(attribute);
+    converter::Segments segments;
+    auto* earlier = AddSegment("いえを", {"家を", "井江を"}, segments);
+    auto* target = AddSegment("たてる", {"立てる", "建てる"}, segments);
+    earlier->mutable_candidate(1)->attributes = attribute;
+
+    const auto input = BuildLiveContextAiConversion(segments, "明日は");
+    ASSERT_TRUE(input);
+    EXPECT_EQ(input->target_segment, 1);
+    EXPECT_EQ(input->left, "明日は家を");
+    EXPECT_EQ(input->words, (std::vector<std::string>{"立てる", "建てる"}));
+    EXPECT_EQ(input->indices, (std::vector<int>{0, 1}));
+    EXPECT_EQ(earlier->candidate(0).value, "家を");
+    EXPECT_EQ(earlier->candidate(1).value, "井江を");
+    EXPECT_EQ(earlier->candidate(1).attributes, attribute);
+    EXPECT_EQ(earlier->key(), "いえを");
+    EXPECT_EQ(target->candidate(0).value, "立てる");
+    EXPECT_EQ(target->candidate(1).value, "建てる");
+
+    // An automatically learned earlier first choice is frozen in place.
+    // Other personalized first choices and all target protection remain.
+    earlier->mutable_candidate(0)->attributes = attribute;
+    if (attribute == converter::Attribute::USER_SEGMENT_HISTORY_REWRITER) {
+      EXPECT_TRUE(BuildLiveContextAiConversion(segments, "明日は"));
+    } else {
+      EXPECT_FALSE(BuildLiveContextAiConversion(segments, "明日は"));
+    }
+    earlier->mutable_candidate(0)->attributes = 0;
+    for (int index : {0, 1}) {
+      target->mutable_candidate(index)->attributes = attribute;
+      EXPECT_FALSE(BuildLiveContextAiConversion(segments, "明日は"));
+      target->mutable_candidate(index)->attributes = 0;
+    }
+  }
+}
+
+TEST(ContextAiConversionTest, EarlierLearnedFirstChoiceIsFrozen) {
+  using A = converter::Attribute;
+  converter::Segments segments;
+  auto* earlier = AddSegment("かみを", {"髪を", "紙を"}, segments);
+  auto* target = AddSegment("きる", {"着る", "切る"}, segments);
+  earlier->mutable_candidate(0)->attributes = A::USER_SEGMENT_HISTORY_REWRITER;
+
+  const auto input = BuildLiveContextAiConversion(segments, "");
+  ASSERT_TRUE(input);
+  EXPECT_EQ(input->target_segment, 1);
+  EXPECT_EQ(input->left, "髪を");
+  EXPECT_EQ(input->reading, "きる");
+  EXPECT_EQ(input->words, (std::vector<std::string>{"着る", "切る"}));
+  EXPECT_EQ(input->indices, (std::vector<int>{0, 1}));
+
+  // Apply a selected result exactly as EngineConverter does. Only the target
+  // moves; the learned choice, other candidates, and boundary remain frozen.
+  segments.mutable_conversion_segment(input->target_segment)
+      ->move_candidate(input->indices[1], 0);
+  EXPECT_EQ(segments.conversion_segments_size(), 2);
+  EXPECT_EQ(earlier->key(), "かみを");
+  EXPECT_EQ(earlier->candidate(0).value, "髪を");
+  EXPECT_EQ(earlier->candidate(0).attributes, A::USER_SEGMENT_HISTORY_REWRITER);
+  EXPECT_EQ(earlier->candidate(1).value, "紙を");
+  EXPECT_EQ(target->candidate(0).value, "切る");
+
+  for (uint32_t attribute : {A::USER_DICTIONARY, A::USER_HISTORY_PREDICTION,
+                             A::NO_MODIFICATION, A::COMMAND_CANDIDATE,
+                             A::RERANKED}) {
+    earlier->mutable_candidate(0)->attributes =
+        A::USER_SEGMENT_HISTORY_REWRITER | attribute;
+    EXPECT_FALSE(BuildLiveContextAiConversion(segments, ""));
+  }
+}
+
+TEST(ContextAiConversionTest, ProtectsEarlierSpecialCandidatesAtEveryRank) {
+  constexpr uint32_t kSpecial[] = {
+      converter::Attribute::COMMAND_CANDIDATE,
+      converter::Attribute::NO_MODIFICATION,
+      converter::Attribute::RERANKED,
+  };
+  for (uint32_t attribute : kSpecial) {
+    SCOPED_TRACE(attribute);
+    converter::Segments segments;
+    auto* earlier = AddSegment("いえを", {"家を", "井江を"}, segments);
+    AddSegment("たてる", {"立てる", "建てる"}, segments);
+    earlier->mutable_candidate(1)->attributes =
+        attribute | converter::Attribute::USER_DICTIONARY;
+    EXPECT_FALSE(BuildLiveContextAiConversion(segments, ""));
+  }
 }
 
 TEST(ContextAiConversionTest, LiveMatchUsesOriginalIndexAndEarlierSegment) {
