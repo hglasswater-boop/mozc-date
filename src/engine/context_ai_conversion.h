@@ -27,7 +27,9 @@ struct ContextAiConversion {
 
 // Called only after TSF has confirmed that the field can use contextual AI.
 // Reranks at most one segment, without composing new text or altering segment
-// boundaries. Existing protected results take priority over contextual AI.
+// boundaries. Protected target results and special protections take priority.
+// An earlier segment's unselected personal alternatives and its automatically
+// learned first choice remain frozen without vetoing an unrelated target.
 std::optional<ContextAiConversion> BuildContextAiConversion(
     const converter::Segments& segments, absl::string_view committed_left,
     size_t max_candidates = 12);

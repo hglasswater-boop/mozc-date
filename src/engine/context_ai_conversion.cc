@@ -38,14 +38,26 @@ size_t MatchingEnding(absl::string_view word, absl::string_view reading) {
   return length;
 }
 
-bool IsProtected(const Candidate& c) {
-  constexpr uint32_t kProtected =
+bool IsProtected(const Candidate& c, bool earlier_segment, bool first_choice) {
+  constexpr uint32_t kPersonalized =
       Attribute::USER_DICTIONARY | Attribute::USER_HISTORY_PREDICTION |
-      Attribute::USER_SEGMENT_HISTORY_REWRITER | Attribute::NO_MODIFICATION |
-      Attribute::COMMAND_CANDIDATE | Attribute::RERANKED;
+      Attribute::USER_SEGMENT_HISTORY_REWRITER;
+  constexpr uint32_t kAlwaysProtected =
+      Attribute::NO_MODIFICATION | Attribute::COMMAND_CANDIDATE |
+      Attribute::RERANKED;
   constexpr uint32_t kDateFlags =
       Attribute::NO_LEARNING | Attribute::NO_VARIANTS_EXPANSION;
-  return (c.attributes & kProtected) ||
+  // Earlier segments are never scored or moved. Their personalized
+  // alternatives cannot veto an unrelated target. An automatically learned
+  // first choice can provide context while remaining frozen. Explicit first
+  // choices, special protections and every protected target stay protected.
+  uint32_t protected_attributes = kAlwaysProtected | kPersonalized;
+  if (earlier_segment) {
+    protected_attributes &= ~(first_choice
+                                  ? Attribute::USER_SEGMENT_HISTORY_REWRITER
+                                  : kPersonalized);
+  }
+  return (c.attributes & protected_attributes) ||
          (c.category == Candidate::OTHER &&
           (c.attributes & kDateFlags) == kDateFlags);
 }
@@ -81,10 +93,13 @@ std::optional<ContextAiConversion> BuildContextAiConversion(
         !IsEligible(segment.candidate(0), key)) {
       return std::nullopt;
     }
+    const bool earlier = i < input.target_segment;
     for (size_t j = 0; j < segment.candidates_size(); ++j) {
-      if (IsProtected(segment.candidate(j))) return std::nullopt;
+      if (IsProtected(segment.candidate(j), earlier, j == 0)) {
+        return std::nullopt;
+      }
     }
-    if (i < input.target_segment) {
+    if (earlier) {
       // The earlier segments remain exactly as Mozc selected them. Their
       // first candidates provide context even before the user commits them.
       input.left += segment.candidate(0).value;
